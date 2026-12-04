@@ -3,31 +3,68 @@
 //! Consumes stock movements (currently `ItemStowed`), maintains per-bin and per-SKU balances plus
 //! an append-only ledger, and publishes `StockLevelChanged` for downstream services (allocation,
 //! dashboards). As with stow, the outbox relay runs in-process.
+//!
+//! Subcommands: `setup` (indexes and topics; run once as a Job) and `run` (the default).
+//! Environment: `HEALTH_PORT` (default 8094), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
 
 mod handler;
 mod model;
 
-use common_events::topics;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use common_events::topics::{self, TopicSpec};
 use common_kafka::{EventConsumer, EventProducer, KafkaConfig, TopicAdmin};
 use common_outbox::{Outbox, OutboxRelay, RelayConfig};
+use common_runtime::{
+    checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
+};
 use handler::InventoryHandler;
 use model::{BinStock, LedgerEntry};
 use mongodb::{bson::doc, IndexModel};
-use tracing_subscriber::EnvFilter;
 
 const DB_NAME: &str = "warehouse_inventory";
 const CONSUMER_GROUP: &str = "inventory-service";
+const HEALTH_PORT: u16 = 8094;
+
+#[derive(Parser)]
+#[command(about = "Inventory: stock balances and ledger")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create indexes and Kafka topics. Idempotent; run before `run`.
+    Setup,
+    /// Track stock until shut down (the default).
+    Run,
+}
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+async fn main() -> ExitCode {
+    common_runtime::init_logging();
+    let result = match Cli::parse().command.unwrap_or(Command::Run) {
+        Command::Setup => setup().await,
+        Command::Run => run().await,
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
+fn topics() -> Vec<TopicSpec> {
+    topics::for_service(&[topics::STOCK_LEVEL_CHANGED], &[topics::ITEM_STOWED])
+}
+
+async fn setup() -> Result<(), BoxError> {
     let db = common_outbox::connect(DB_NAME).await?;
-    let outbox = Outbox::new(db.clone());
-    outbox.ensure_indexes().await?;
-
+    Outbox::new(db.clone()).ensure_indexes().await?;
     db.collection::<BinStock>("bin_stock")
         .create_indexes([
             IndexModel::builder().keys(doc! { "sku": 1 }).build(),
@@ -41,14 +78,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .build(),
         )
         .await?;
-
-    let kafka = KafkaConfig::from_env();
-    TopicAdmin::new(&kafka)?
-        .ensure_topics(&topics::for_service(
-            &[topics::STOCK_LEVEL_CHANGED],
-            &[topics::ITEM_STOWED],
-        ))
+    TopicAdmin::new(&KafkaConfig::from_env())?
+        .ensure_topics(&topics())
         .await?;
+    tracing::info!("Setup complete");
+    Ok(())
+}
+
+async fn run() -> Result<(), BoxError> {
+    let shutdown = shutdown_token();
+    let db = common_outbox::connect(DB_NAME).await?;
+    let outbox = Outbox::new(db.clone());
+    let kafka = KafkaConfig::from_env();
 
     // One producer for the service, shared by the relay and the consumer's dead-lettering.
     let producer = EventProducer::new(&kafka)?;
@@ -61,12 +102,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         producer,
     )?;
 
+    let health = Health::new("inventory-service");
+    health.watch("mongodb", checks::INTERVAL, &shutdown, checks::mongo(db));
+    health.watch(
+        "kafka",
+        checks::INTERVAL,
+        &shutdown,
+        checks::kafka(&kafka, topics().into_iter().map(|t| t.name).collect())?,
+    );
+    health.mark_started();
     tracing::info!(topic = topics::ITEM_STOWED, "Inventory service started");
 
-    tokio::select! {
-        result = consumer.start() => result?,
-        _ = relay.run() => {}
-        _ = tokio::signal::ctrl_c() => tracing::info!("Shutting down"),
-    }
-    Ok(())
+    run_components(
+        &shutdown,
+        vec![
+            Component::new(
+                "health",
+                health.serve(port_from_env(HEALTH_PORT), shutdown.clone()),
+            ),
+            Component::new("item-stowed consumer", consumer.start(&shutdown)),
+            Component::new("outbox relay", async {
+                relay.run(&shutdown).await;
+                Ok::<_, BoxError>(())
+            }),
+        ],
+    )
+    .await
 }

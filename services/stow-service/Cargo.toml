@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+clap = { workspace = true }
+common-runtime = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 common-events = { workspace = true }
@@ -17,5 +19,4 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 uuid = { workspace = true }

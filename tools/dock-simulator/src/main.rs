@@ -3,6 +3,9 @@
 //! Each scan writes a `Receipt` and an `ItemsReceived` event to the outbox in a single MongoDB
 //! transaction. Nothing here talks to Kafka; the `inbound-relay` service publishes the events.
 //!
+//! Runs to completion (a Kubernetes Job). On SIGTERM it stops between scans: each scan is one
+//! transaction, so nothing is left half-written.
+//!
 //! Environment:
 //! - `SCAN_DELAY_MS`  max pause between scans (default 9000; set to 0 to run flat out)
 //! - `INBOUND_CSV`    path to the delivery manifest (default: seed/inbound-stock.csv)
@@ -18,7 +21,6 @@ use mongodb::{bson::DateTime, Collection};
 use rand::seq::IndexedRandom;
 use rand::RngExt;
 use tokio::time::sleep;
-use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
 pub mod model;
@@ -32,14 +34,12 @@ const ASSOCIATE_IDS: [u64; 13] = [
 ];
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+async fn main() -> Result<(), common_runtime::BoxError> {
+    common_runtime::init_logging();
+    let shutdown = common_runtime::shutdown_token();
 
     let db = common_outbox::connect(DB_NAME).await?;
     let outbox = Outbox::new(db.clone());
-    outbox.ensure_indexes().await?;
     let receipts: Collection<Receipt> = db.collection("receipts");
 
     let csv_path = std::env::var("INBOUND_CSV").unwrap_or_else(|_| {
@@ -84,7 +84,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Scanned"
             );
 
-            sleep(Duration::from_millis(delay)).await;
+            tokio::select! {
+                _ = shutdown.cancelled() => {
+                    tracing::info!("Stopped early on shutdown request");
+                    return Ok(());
+                }
+                _ = sleep(Duration::from_millis(delay)) => {}
+            }
         }
     }
 

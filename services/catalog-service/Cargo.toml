@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+clap = { workspace = true }
+common-runtime = { workspace = true }
 common-events = { workspace = true }
 common-kafka = { workspace = true }
 common-outbox = { workspace = true }
@@ -13,4 +15,3 @@ mongodb = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }

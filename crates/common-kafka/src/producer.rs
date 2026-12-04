@@ -2,7 +2,7 @@ use crate::config::KafkaConfig;
 use crate::error::{KafkaError, KafkaResult};
 use rdkafka::config::ClientConfig;
 use rdkafka::message::{Header, OwnedHeaders};
-use rdkafka::producer::{FutureProducer, FutureRecord};
+use rdkafka::producer::{FutureProducer, FutureRecord, Producer};
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -62,5 +62,12 @@ impl EventProducer {
             .map_err(|(err, _)| KafkaError::MessageSend(err.to_string()))?;
 
         Ok(())
+    }
+
+    /// Wait for any queued messages to be delivered. Call during shutdown.
+    pub fn flush(&self, timeout: Duration) {
+        if let Err(e) = self.producer.flush(timeout) {
+            tracing::warn!("Producer flush incomplete: {e}");
+        }
     }
 }

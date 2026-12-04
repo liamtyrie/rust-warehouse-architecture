@@ -8,6 +8,7 @@ use mongodb::{
     Collection,
 };
 use tokio::{sync::Notify, task::JoinHandle, time::interval};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{Outbox, OutboxRecord, OutboxResult};
@@ -59,9 +60,10 @@ impl OutboxRelay {
         }
     }
 
-    /// Run forever. Cancelling this future (e.g. on Ctrl-C) is safe: anything mid-flight is
-    /// picked up again once its lease expires.
-    pub async fn run(&self) {
+    /// Run until `shutdown` is cancelled. The record being published at that moment is
+    /// finished, then the relay stops. (Even a hard kill is safe: anything mid-flight is picked
+    /// up again once its lease expires; stopping cleanly just avoids waiting for that.)
+    pub async fn run(&self, shutdown: &CancellationToken) {
         let _watcher = AbortOnDrop(tokio::spawn(watch_inserts(
             self.outbox.records().clone_with_type::<Document>(),
             self.wake.clone(),
@@ -72,20 +74,27 @@ impl OutboxRelay {
 
         loop {
             tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => break,
                 _ = poll.tick() => {}
                 _ = self.wake.notified() => {}
             }
 
-            if let Err(e) = self.drain().await {
+            if let Err(e) = self.drain(shutdown).await {
                 tracing::error!("Outbox relay error, will retry: {e}");
             }
         }
+        self.producer.flush(Duration::from_secs(5));
+        tracing::info!(db = self.outbox.database().name(), "Outbox relay stopped");
     }
 
-    /// Publish everything that is currently due.
-    pub async fn drain(&self) -> OutboxResult<usize> {
+    /// Publish everything that is currently due, stopping early if shutdown is requested.
+    pub async fn drain(&self, shutdown: &CancellationToken) -> OutboxResult<usize> {
         let mut published = 0;
-        while let Some(record) = self.claim_next().await? {
+        while !shutdown.is_cancelled() {
+            let Some(record) = self.claim_next().await? else {
+                break;
+            };
             if self.publish(record).await? {
                 published += 1;
             }

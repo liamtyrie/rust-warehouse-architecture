@@ -309,14 +309,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "common-error"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "thiserror",
-]
-
-[[package]]
 name = "common-events"
 version = "0.1.0"
 dependencies = [
@@ -331,10 +323,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "common-error",
  "common-events",
  "futures",
  "rdkafka",
+ "serde_json",
+ "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -584,6 +577,23 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.90",
+]
+
+[[package]]
+name = "dock-simulator"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "common-events",
+ "common-outbox",
+ "csv",
+ "mongodb",
+ "rand 0.10.4",
+ "serde",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -1051,7 +1061,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "inbound-outbox"
+name = "inbound-relay"
 version = "0.1.0"
 dependencies = [
  "common-events",
@@ -1060,23 +1070,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "inbound-service"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "common-events",
- "common-outbox",
- "csv",
- "mongodb",
- "rand 0.10.4",
- "serde",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -1095,7 +1088,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "common-error",
  "common-events",
  "common-kafka",
  "common-outbox",
@@ -2078,7 +2070,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "common-error",
  "common-events",
  "common-kafka",
  "common-layout",

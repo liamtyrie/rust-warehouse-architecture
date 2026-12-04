@@ -1,0 +1,11 @@
+[package]
+name = "warehouse-ops"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+common-events = { workspace = true }
+common-kafka = { workspace = true }
+rdkafka = { workspace = true }
+tokio = { workspace = true }

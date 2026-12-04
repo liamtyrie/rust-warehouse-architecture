@@ -1,0 +1,10 @@
+[package]
+name = "common-layout"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+common-events = { workspace = true }
+toml = "1.2.3"

@@ -8,11 +8,10 @@ async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 rdkafka = { workspace = true }
-apache-avro = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+common-error = { workspace = true }
+common-events = { workspace = true }
+
+[dev-dependencies]
 tracing-subscriber = { workspace = true }
-common-error = { path = "../common-error" }

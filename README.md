@@ -23,3 +23,103 @@ Using Mongo Change Streams, we can wait for entries in the Outbox table, which w
 The inbound shipments outbox service will then send an event in the fulfillment request topic, stating a product is waiting to be checked and fulfilled.
 
 Currently, this runs from a CSV instead of someone calling an API with a new product scan. This will eventually be implemented as a front-end app, where users can scan a QR code that contains all of the info of the product that has been delivered.
+
+### How the outbox works
+
+Every service follows the same shape, provided by the `common-outbox` crate:
+
+1. **Write.** Business state and the events describing it are written in **one MongoDB transaction** (`Outbox::begin` → writes → `UnitOfWork::publish` → `commit`). Either both are stored or neither is.
+2. **Relay.** An `OutboxRelay` publishes committed events to Kafka. A change stream wakes it immediately, and it polls every 5 s as a fallback. Each record is claimed with a 30 s lease, so a relay that crashes mid-publish never strands an event. Failed publishes back off exponentially and are marked `failed` after 10 attempts.
+3. **Consume.** Consumers handle each event inside a transaction that also records its `event_id` (`Outbox::begin_for_event`), so redelivered events are skipped. Offsets are committed only after success. Messages that keep failing go to `<topic>.dlq`.
+
+Delivery is at-least-once end to end, and processing is effectively-once because consumers deduplicate.
+
+| Crate | Role |
+|---|---|
+| `common-events` | The event contract: `EventEnvelope`, `DomainEvent`, topic names, event payloads |
+| `common-outbox` | Transactional outbox, inbox de-duplication, relay |
+| `common-kafka` | Producer and consumer (retry, manual commit, dead-letter topic) |
+| `common-layout` | Site configuration: expands `config/warehouse.toml` into bins and validates it |
+| `catalog-service` | Product master data (dimensions, weight, temperature, hazmat) → `ProductDetailsChanged` |
+| `inbound-service` | Simulated dock scanning → `receipts` + `ItemsReceived` |
+| `inbound-outbox` | Relay for the inbound outbox |
+| `warehouse-ops` | CLI: topic status and creation, dead-letter inspection, replay and skip |
+| `stow-service` | `ItemsReceived` → random stow into a bin that fits (volume, weight, temperature, hazmat, mixing rules) → `stowed_items` + `ItemStowed` |
+| `inventory-service` | Stock movements → per-bin and per-SKU balances + append-only `ledger` → `StockLevelChanged` |
+
+| Topic | Producer | Consumers |
+|---|---|---|
+| `catalog.product-details-changed` | catalog | stow (local product copy) |
+| `inbound.items-received` | inbound | stow |
+| `stow.item-stowed` | stow | inventory |
+| `inventory.stock-level-changed` | inventory | (allocation, next) |
+
+Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`).
+
+Services never call each other. When one needs another's data, it keeps its own copy built from events. For example, stow keeps a copy of the product catalog. Product events carry the full product and a version number, so the copy stays correct even when events are replayed or arrive out of order.
+
+### Kafka topics
+
+Topics are declared in [`common-events/src/topics.rs`](common-events/src/topics.rs). The broker doesn't auto-create topics, so a mistyped topic name fails instead of silently creating a new topic. Each service creates the topics it uses at start-up.
+
+| Topic | Partitions | Retention |
+|---|---|---|
+| `catalog.product-details-changed` | 3 | compacted: the latest version of each product is kept forever, so a new service can rebuild its copy from the start of the topic |
+| `inbound.items-received`, `stow.item-stowed`, `inventory.stock-level-changed` | 6 | 7 days |
+| `<topic>.dlq` | 1 | 30 days |
+
+With 6 partitions, up to 6 instances of a service can share the work, and 1, 2, 3 or 6 instances split it evenly. Partitions are never added automatically, because adding them changes which partition each key maps to and breaks per-key ordering. Each service uses a single Kafka producer, shared by its outbox relay and its consumers' dead-lettering.
+
+```sh
+cargo run -p warehouse-ops -- topics            # declared topics vs the broker (--apply creates missing ones)
+cargo run -p warehouse-ops -- dlq list          # dead-letter topics: total / pending
+cargo run -p warehouse-ops -- dlq show inbound.items-received
+cargo run -p warehouse-ops -- dlq replay inbound.items-received [--up-to N] [--dry-run]
+cargo run -p warehouse-ops -- dlq skip inbound.items-received [--up-to N]
+```
+
+When a message is dead-lettered, its original headers are kept and the failure details are added (where it came from, which consumer group, the error, and when). `replay` puts pending messages back on the topic they came from, and `skip` marks them as handled without replaying. The tool records how far it has got with its own consumer group (`warehouse-ops.dlq`), so nothing is replayed twice by accident. A replayed message that fails again comes back as a new pending message, marked with where it was replayed from.
+
+### Running locally
+
+```sh
+docker compose -f Docker-compose.yml up -d
+cargo run -p catalog-service         # first: registers products
+cargo run -p inventory-service
+cargo run -p stow-service            # terminal 1
+cargo run -p inbound-outbox          # terminal 2
+SCAN_DELAY_MS=0 cargo run -p inbound-service   # terminal 3 (omit SCAN_DELAY_MS for realistic pacing)
+
+# Watch a topic
+cargo run -p common-kafka --example print_topic -- stow.item-stowed
+```
+
+### Configuring a site
+
+Nothing about a particular building is compiled in. To run the services for a different building, point `WAREHOUSE_CONFIG` at another file. [`config/warehouse.toml`](config/warehouse.toml) describes:
+
+- **Location types**, defined once: internal dimensions, maximum weight, a realistic fill ratio, and whether different SKUs can share the location.
+- **Zones**: temperature class, whether dangerous goods are allowed, and the structural weight limit of each racking bay.
+- **Floors → zones → aisles × bays × shelves**: each shelf refers to a location type and can be flagged as golden zone.
+
+Stow only puts a product where all of these hold:
+
+- the zone's temperature matches the product's;
+- hazmat goes only into hazmat zones, and nothing else does;
+- the product fits the bin's dimensions in some orientation;
+- the bin's remaining volume and weight allow it, and so does its bay's weight limit;
+- single-SKU locations take only one product.
+
+A product that could never fit anywhere goes straight to the dead-letter topic with the reason. A product that fits somewhere but finds everything full is retried.
+
+On start-up, stow-service reconciles its bins with the layout:
+
+- new bins are added;
+- changed labels and capacities are updated;
+- bins removed from the layout are deactivated, never deleted, and a warning is logged if they still hold stock.
+
+An invalid layout (bad ranges, duplicate bin IDs, unknown placeholders, zero capacity) stops the service at start-up.
+
+Products come from [`catalog-service/products.csv`](catalog-service/products.csv), or set `CATALOG_CSV`. Restarting the catalog registers new products and publishes a new version of any that changed.
+
+Building needs `cmake` (`brew install cmake`) for librdkafka. Services connect to `mongodb://localhost:27017/?directConnection=true` and `localhost:9092` by default. Override these with `MONGODB_URI` and `KAFKA_BROKERS`.

@@ -1,0 +1,16 @@
+[package]
+name = "common-outbox"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+common-events = { workspace = true }
+common-kafka = { workspace = true }
+futures-util = { workspace = true }
+mongodb = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }

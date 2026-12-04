@@ -1,25 +1,27 @@
-use crate::config::KafkaConfigTrait;
+use crate::config::KafkaConfig;
 use common_error::error::{KafkaError, KafkaResult};
 use rdkafka::config::ClientConfig;
+use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use std::time::Duration;
 
 #[derive(Clone)]
 pub struct EventProducer {
     producer: FutureProducer,
-    topic: String,
     timeout: Duration,
 }
 
 impl EventProducer {
-    pub fn new<T: KafkaConfigTrait>(config: T) -> KafkaResult<Self> {
+    pub fn new(config: &KafkaConfig) -> KafkaResult<Self> {
         let producer: FutureProducer = ClientConfig::new()
-            .set("bootstrap.servers", config.brokers())
-            .set("message.timeout.ms", config.timeout_ms().to_string())
-            .set("compression.type", "snappy")
-            .set("compression.level", "6")
+            .set("bootstrap.servers", &config.brokers)
+            .set("message.timeout.ms", config.timeout_ms.to_string())
+            // Idempotence stops broker-side retries from writing duplicates or reordering
+            // messages within a partition.
+            .set("enable.idempotence", "true")
+            .set("acks", "all")
+            .set("compression.type", "lz4")
             .set("retry.backoff.ms", "500")
-            .set("request.required.acks", "all")
             .set("queue.buffering.max.messages", "100000")
             .set("queue.buffering.max.kbytes", "1048576")
             .set("batch.size", "16384")
@@ -29,19 +31,30 @@ impl EventProducer {
 
         Ok(EventProducer {
             producer,
-            topic: config.topic().to_string(),
-            timeout: Duration::from_secs(config.timeout_ms() / 1000),
+            timeout: Duration::from_millis(config.timeout_ms),
         })
     }
 
-    pub async fn send_event<K, V>(&self, key: K, payload: V) -> KafkaResult<()>
-    where
-        K: AsRef<[u8]>,
-        V: AsRef<[u8]>,
-    {
-        let record = FutureRecord::to(&self.topic)
-            .payload(payload.as_ref())
-            .key(key.as_ref());
+    /// Send a message and wait for the broker to acknowledge it.
+    pub async fn send(
+        &self,
+        topic: &str,
+        key: &str,
+        payload: &[u8],
+        headers: &[(&str, &str)],
+    ) -> KafkaResult<()> {
+        let mut owned_headers = OwnedHeaders::new_with_capacity(headers.len());
+        for (name, value) in headers {
+            owned_headers = owned_headers.insert(Header {
+                key: name,
+                value: Some(*value),
+            });
+        }
+
+        let record = FutureRecord::to(topic)
+            .payload(payload)
+            .key(key)
+            .headers(owned_headers);
 
         self.producer
             .send(record, self.timeout)

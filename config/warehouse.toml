@@ -1,0 +1,112 @@
+# Physical layout of the warehouse. Point WAREHOUSE_CONFIG at a different file to run the same
+# services for a different building.
+#
+# Restarting stow-service with an edited layout reconciles the bins in MongoDB:
+#   - new bins are added
+#   - changed specs (type, limits, labels...) are updated in place
+#   - bins no longer listed are deactivated (never deleted), so stow stops using them; a warning
+#     is logged if they still hold stock that needs moving.
+
+[site]
+id = "MAN1"
+name = "Manchester Fulfilment Centre"
+
+# ---------------------------------------------------------------------------------------------
+# Location types: defined once, referenced by shelves below.
+#   dimensions_mm   internal usable space
+#   max_weight_kg   load limit of the location itself
+#   max_fill_ratio  how full it can realistically get (items never pack perfectly); default 0.85
+#   mixed_sku       whether different products may share it; default true
+# ---------------------------------------------------------------------------------------------
+
+[location_types.large_bin]
+kind = "shelf_bin"
+dimensions_mm = { width = 600, depth = 600, height = 450 }
+max_weight_kg = 40
+
+[location_types.medium_bin]
+kind = "shelf_bin"
+dimensions_mm = { width = 600, depth = 450, height = 300 }
+max_weight_kg = 25
+
+[location_types.small_bin]
+kind = "shelf_bin"
+dimensions_mm = { width = 600, depth = 450, height = 200 }
+max_weight_kg = 15
+
+# A standard UK pallet footprint (1200 x 1000) with a 1.5 m load height.
+[location_types.pallet]
+kind = "pallet_position"
+dimensions_mm = { width = 1200, depth = 1000, height = 1500 }
+max_weight_kg = 1000
+max_fill_ratio = 0.9
+mixed_sku = false
+
+# ---------------------------------------------------------------------------------------------
+# Layout: floors -> zones -> aisles x bays x shelves.
+#   temperature        ambient | chilled | frozen (default ambient)
+#   hazmat_allowed     dangerous goods go only here, and nothing else does (default false)
+#   bay_max_weight_kg  structural limit for a whole racking bay, from its load notice
+# Bin id placeholders: {site} {floor} {zone} {aisle} {bay} {shelf}
+# ---------------------------------------------------------------------------------------------
+
+[layout]
+bin_id_format = "P{floor}-{aisle}{bay}-{shelf}"
+
+[[layout.floors]]
+label = "1"
+
+# Mixed-SKU "library" shelving for random stow. Heaviest bins at the bottom.
+[[layout.floors.zones]]
+name = "shelving"
+aisles = { from = "A", to = "J" }
+bays = { from = "01", to = "20" }
+bay_max_weight_kg = 100
+shelves = [
+  { label = "A", type = "large_bin" },
+  { label = "B", type = "medium_bin", golden_zone = true },
+  { label = "C", type = "medium_bin", golden_zone = true },
+  { label = "D", type = "small_bin" },
+  { label = "E", type = "small_bin" },
+]
+
+# Pallet racking for bulky items and pallet-scale quantities.
+[[layout.floors.zones]]
+name = "reserve"
+aisles = { from = "K", to = "T" }
+bays = { from = "01", to = "25" }
+bay_max_weight_kg = 2500
+shelves = [
+  { label = "A", type = "pallet" },
+  { label = "B", type = "pallet" },
+  { label = "C", type = "pallet" },
+]
+
+# Segregated dangerous-goods cage (aerosols, lithium batteries), ground floor only.
+[[layout.floors.zones]]
+name = "hazmat"
+hazmat_allowed = true
+aisles = ["HZA", "HZB"]
+bays = { from = "01", to = "20" }
+bay_max_weight_kg = 2500
+shelves = [
+  { label = "A", type = "pallet" },
+  { label = "B", type = "pallet" },
+  { label = "C", type = "pallet" },
+]
+
+[[layout.floors]]
+label = "2"
+
+[[layout.floors.zones]]
+name = "shelving"
+aisles = { from = "A", to = "J" }
+bays = { from = "01", to = "20" }
+bay_max_weight_kg = 100
+shelves = [
+  { label = "A", type = "large_bin" },
+  { label = "B", type = "medium_bin", golden_zone = true },
+  { label = "C", type = "medium_bin", golden_zone = true },
+  { label = "D", type = "small_bin" },
+  { label = "E", type = "small_bin" },
+]

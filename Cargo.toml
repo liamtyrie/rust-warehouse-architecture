@@ -1,18 +1,6 @@
 [workspace]
 
-members = [
-    "common-error",
-    "common-events",
-    "common-kafka",
-    "common-layout",
-    "common-outbox",
-    "catalog-service",
-    "inbound-outbox",
-    "inbound-service",
-    "stow-service",
-    "warehouse-ops",
-    "inventory-service",
-]
+members = ["crates/*", "services/*", "tools/*"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -34,8 +22,7 @@ apache-avro = { version = "0.23.0", features = ["derive"] }
 rand = "0.10.4"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
-common-error = { path = "common-error" }
-common-events = { path = "common-events" }
-common-kafka = { path = "common-kafka" }
-common-layout = { path = "common-layout" }
-common-outbox = { path = "common-outbox" }
+common-events = { path = "crates/common-events" }
+common-kafka = { path = "crates/common-kafka" }
+common-layout = { path = "crates/common-layout" }
+common-outbox = { path = "crates/common-outbox" }

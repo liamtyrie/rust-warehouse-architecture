@@ -13,7 +13,7 @@ The project will consist of many services, running independently from each other
 
 ### Inbound Service
 
-<img alt="inbound_service" width="640px" src="Inbound_Service.png" />
+<img alt="inbound_service" width="640px" src="docs/images/inbound-service.png" />
 When products are delivered to the warehouse, these are scanned, which writes them to the database.
 
 This then processes the incoming stock, writes to the outbox table and the inbound table.
@@ -34,23 +34,33 @@ Every service follows the same shape, provided by the `common-outbox` crate:
 
 Delivery is at-least-once end to end, and processing is effectively-once because consumers deduplicate.
 
-| Crate | Role |
-|---|---|
-| `common-events` | The event contract: `EventEnvelope`, `DomainEvent`, topic names, event payloads |
-| `common-outbox` | Transactional outbox, inbox de-duplication, relay |
-| `common-kafka` | Producer and consumer (retry, manual commit, dead-letter topic) |
-| `common-layout` | Site configuration: expands `config/warehouse.toml` into bins and validates it |
-| `catalog-service` | Product master data (dimensions, weight, temperature, hazmat) → `ProductDetailsChanged` |
-| `inbound-service` | Simulated dock scanning → `receipts` + `ItemsReceived` |
-| `inbound-outbox` | Relay for the inbound outbox |
-| `warehouse-ops` | CLI: topic status and creation, dead-letter inspection, replay and skip |
-| `stow-service` | `ItemsReceived` → random stow into a bin that fits (volume, weight, temperature, hazmat, mixing rules) → `stowed_items` + `ItemStowed` |
-| `inventory-service` | Stock movements → per-bin and per-SKU balances + append-only `ledger` → `StockLevelChanged` |
+### Repository layout
+
+```
+crates/                    shared libraries
+  common-events/           event contract: EventEnvelope, DomainEvent, payloads, topic specs
+  common-outbox/           transactional outbox, inbox de-duplication, relay
+  common-kafka/            producer, consumer (retry, manual commit, dead-letter), topic admin, errors
+  common-layout/           site configuration: expands config/warehouse.toml into bins and validates it
+services/                  long-running processes
+  catalog-service/         product master data → ProductDetailsChanged
+  inbound-relay/           publishes the inbound outbox (ItemsReceived) to Kafka
+  stow-service/            ItemsReceived → random stow into a bin that fits → ItemStowed
+  inventory-service/       stock movements → balances + append-only ledger → StockLevelChanged
+tools/
+  dock-simulator/          simulates associates scanning deliveries → receipts + ItemsReceived
+  warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
+config/warehouse.toml      the site layout (one file per warehouse)
+seed/                      products.csv (catalog feed), inbound-stock.csv (delivery manifest)
+deploy/compose/            local MongoDB replica set, Kafka, Schema Registry, Kafka UI, Zipkin
+client/                    web UI (Next.js)
+docs/                      diagrams
+```
 
 | Topic | Producer | Consumers |
 |---|---|---|
 | `catalog.product-details-changed` | catalog | stow (local product copy) |
-| `inbound.items-received` | inbound | stow |
+| `inbound.items-received` | dock-simulator (via inbound-relay) | stow |
 | `stow.item-stowed` | stow | inventory |
 | `inventory.stock-level-changed` | inventory | (allocation, next) |
 
@@ -60,7 +70,7 @@ Services never call each other. When one needs another's data, it keeps its own 
 
 ### Kafka topics
 
-Topics are declared in [`common-events/src/topics.rs`](common-events/src/topics.rs). The broker doesn't auto-create topics, so a mistyped topic name fails instead of silently creating a new topic. Each service creates the topics it uses at start-up.
+Topics are declared in [`crates/common-events/src/topics.rs`](crates/common-events/src/topics.rs). The broker doesn't auto-create topics, so a mistyped topic name fails instead of silently creating a new topic. Each service creates the topics it uses at start-up.
 
 | Topic | Partitions | Retention |
 |---|---|---|
@@ -83,12 +93,16 @@ When a message is dead-lettered, its original headers are kept and the failure d
 ### Running locally
 
 ```sh
-docker compose -f Docker-compose.yml up -d
-cargo run -p catalog-service         # first: registers products
+docker compose -f deploy/compose/docker-compose.yml up -d
+
+# Each in its own terminal; start the catalog first so stow knows the products.
+cargo run -p catalog-service
+cargo run -p stow-service
 cargo run -p inventory-service
-cargo run -p stow-service            # terminal 1
-cargo run -p inbound-outbox          # terminal 2
-SCAN_DELAY_MS=0 cargo run -p inbound-service   # terminal 3 (omit SCAN_DELAY_MS for realistic pacing)
+cargo run -p inbound-relay
+
+# Then simulate a shift at the dock (omit SCAN_DELAY_MS for realistic pacing)
+SCAN_DELAY_MS=0 cargo run -p dock-simulator
 
 # Watch a topic
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
@@ -120,6 +134,6 @@ On start-up, stow-service reconciles its bins with the layout:
 
 An invalid layout (bad ranges, duplicate bin IDs, unknown placeholders, zero capacity) stops the service at start-up.
 
-Products come from [`catalog-service/products.csv`](catalog-service/products.csv), or set `CATALOG_CSV`. Restarting the catalog registers new products and publishes a new version of any that changed.
+Products come from [`seed/products.csv`](seed/products.csv), or set `CATALOG_CSV`. Restarting the catalog registers new products and publishes a new version of any that changed.
 
 Building needs `cmake` (`brew install cmake`) for librdkafka. Services connect to `mongodb://localhost:27017/?directConnection=true` and `localhost:9092` by default. Override these with `MONGODB_URI` and `KAFKA_BROKERS`.

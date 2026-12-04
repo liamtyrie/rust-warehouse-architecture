@@ -1,0 +1,17 @@
+[package]
+name = "dock-simulator"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+chrono = { workspace = true }
+common-events = { workspace = true }
+common-outbox = { workspace = true }
+csv = "1.1"
+mongodb = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }

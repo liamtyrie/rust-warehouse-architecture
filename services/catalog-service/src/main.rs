@@ -2,25 +2,32 @@
 //! attributes. Other services never call it; they keep their own copy from the
 //! `ProductDetailsChanged` events it publishes.
 //!
-//! For now the catalog is loaded from a CSV on start-up (standing in for a vendor feed or an
-//! admin UI). Loading is a sync: new products are registered, changed products get a new
-//! version, unchanged products publish nothing. The outbox relay then runs until shutdown.
+//! Subcommands (so start-up work can run as one-off Kubernetes Jobs, not in every replica):
+//! - `setup`: indexes and Kafka topics.
+//! - `import`: load the product feed (a CSV, standing in for a vendor feed or an admin UI). New
+//!   products are registered, changed ones get a new version, unchanged ones publish nothing.
+//! - `run` (default): publish catalog events via the outbox relay until shut down.
 //!
-//! Environment:
-//! - `CATALOG_CSV`  path to the product file (default: seed/products.csv)
+//! Environment: `CATALOG_CSV` (product file), `HEALTH_PORT` (default 8091), plus the usual
+//! `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`, `RUST_LOG`.
 
 use std::collections::HashMap;
+use std::process::ExitCode;
 
+use clap::{Parser, Subcommand};
+use common_events::topics::{self, TopicSpec};
 use common_events::{
     catalog::{Dimensions, ProductDetailsChanged, Temperature},
     EventEnvelope,
 };
 use common_kafka::{EventProducer, KafkaConfig, TopicAdmin};
 use common_outbox::{Outbox, OutboxRelay, OutboxResult, RelayConfig};
+use common_runtime::{
+    checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
+};
 use futures_util::TryStreamExt;
 use mongodb::{bson::DateTime, Collection};
 use serde::{Deserialize, Serialize};
-use tracing_subscriber::EnvFilter;
 
 const DB_NAME: &str = "warehouse_catalog";
 
@@ -121,7 +128,7 @@ async fn sync_catalog(
     outbox: &Outbox,
     products: &Collection<Product>,
     csv_path: &str,
-) -> Result<SyncReport, Box<dyn std::error::Error>> {
+) -> Result<SyncReport, BoxError> {
     let existing: HashMap<u64, Product> = products
         .find(Default::default())
         .await?
@@ -185,39 +192,111 @@ async fn save(
     uow.commit().await
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+#[derive(Parser)]
+#[command(about = "Product catalog: master data for every SKU")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
 
+#[derive(Subcommand)]
+enum Command {
+    /// Create indexes and Kafka topics. Idempotent; run before `run` (a Kubernetes Job).
+    Setup,
+    /// Load the product feed: register new products, version changed ones.
+    Import {
+        /// Product CSV (default: `CATALOG_CSV`, else seed/products.csv).
+        #[arg(long)]
+        csv: Option<String>,
+    },
+    /// Publish catalog events until shut down (the default).
+    Run,
+}
+
+const HEALTH_PORT: u16 = 8091;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    common_runtime::init_logging();
+    let result = match Cli::parse().command.unwrap_or(Command::Run) {
+        Command::Setup => setup().await,
+        Command::Import { csv } => import(csv).await,
+        Command::Run => run().await,
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn produces() -> Vec<TopicSpec> {
+    topics::for_service(&[topics::PRODUCT_DETAILS_CHANGED], &[])
+}
+
+async fn setup() -> Result<(), BoxError> {
+    let db = common_outbox::connect(DB_NAME).await?;
+    Outbox::new(db).ensure_indexes().await?;
+    TopicAdmin::new(&KafkaConfig::from_env())?
+        .ensure_topics(&produces())
+        .await?;
+    tracing::info!("Setup complete");
+    Ok(())
+}
+
+async fn import(csv: Option<String>) -> Result<(), BoxError> {
     let db = common_outbox::connect(DB_NAME).await?;
     let outbox = Outbox::new(db.clone());
-    outbox.ensure_indexes().await?;
     let products: Collection<Product> = db.collection("products");
 
-    let csv_path = std::env::var("CATALOG_CSV")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../seed/products.csv").into());
+    let csv_path = csv
+        .or_else(|| std::env::var("CATALOG_CSV").ok())
+        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../seed/products.csv").into());
     let report = sync_catalog(&outbox, &products, &csv_path).await?;
     tracing::info!(
         registered = report.registered,
         updated = report.updated,
         unchanged = report.unchanged,
         invalid = report.invalid,
-        "Catalog synchronised"
+        "Catalog synchronised (events will be published by the running service)"
+    );
+    Ok(())
+}
+
+async fn run() -> Result<(), BoxError> {
+    let shutdown = shutdown_token();
+    let db = common_outbox::connect(DB_NAME).await?;
+    let kafka = KafkaConfig::from_env();
+    let relay = OutboxRelay::new(
+        Outbox::new(db.clone()),
+        EventProducer::new(&kafka)?,
+        RelayConfig::default(),
     );
 
-    let kafka = KafkaConfig::from_env();
-    TopicAdmin::new(&kafka)?
-        .ensure_topics(&common_events::topics::for_service(
-            &[common_events::topics::PRODUCT_DETAILS_CHANGED],
-            &[],
-        ))
-        .await?;
-    let relay = OutboxRelay::new(outbox, EventProducer::new(&kafka)?, RelayConfig::default());
-    tokio::select! {
-        _ = relay.run() => {}
-        _ = tokio::signal::ctrl_c() => tracing::info!("Shutting down"),
-    }
-    Ok(())
+    let health = Health::new("catalog-service");
+    health.watch("mongodb", checks::INTERVAL, &shutdown, checks::mongo(db));
+    health.watch(
+        "kafka",
+        checks::INTERVAL,
+        &shutdown,
+        checks::kafka(&kafka, produces().into_iter().map(|t| t.name).collect())?,
+    );
+    health.mark_started();
+
+    run_components(
+        &shutdown,
+        vec![
+            Component::new(
+                "health",
+                health.serve(port_from_env(HEALTH_PORT), shutdown.clone()),
+            ),
+            Component::new("outbox relay", async {
+                relay.run(&shutdown).await;
+                Ok::<_, BoxError>(())
+            }),
+        ],
+    )
+    .await
 }

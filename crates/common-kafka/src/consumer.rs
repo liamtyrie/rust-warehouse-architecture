@@ -9,7 +9,10 @@ use rdkafka::consumer::{
 };
 use rdkafka::message::{BorrowedMessage, Headers, Message};
 use rdkafka::ClientConfig;
+use rdkafka::{Offset, TopicPartitionList};
+use std::collections::HashMap;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
@@ -60,6 +63,13 @@ impl ConsumerContext for LoggingContext {
     }
 }
 
+enum Outcome {
+    Handled,
+    GaveUp(KafkaError),
+    /// Shutdown arrived while waiting to retry.
+    Interrupted,
+}
+
 #[async_trait]
 pub trait MessageHandler: Send + Sync {
     async fn handle(&self, key: &[u8], payload: &[u8]) -> KafkaResult<()>;
@@ -70,6 +80,14 @@ pub trait MessageHandler: Send + Sync {
 /// Offsets are committed only after the handler succeeds. If the handler keeps failing, the
 /// message is published to `<topic>.dlq` and *then* committed, so a poison message never blocks
 /// the partition and is never silently lost.
+///
+/// ## Shutdown
+///
+/// When the shutdown token is cancelled the consumer stops taking new messages, lets the message
+/// in hand finish (a handler call is never cut off half-way), synchronously commits what it has
+/// processed, and leaves the group so its partitions are reassigned straight away instead of
+/// after a session timeout. A message that is mid-retry is abandoned *uncommitted*, so another
+/// instance picks it up; handlers are idempotent, so that's safe.
 pub struct EventConsumer {
     consumer: StreamConsumer<LoggingContext>,
     group_id: String,
@@ -118,10 +136,21 @@ impl EventConsumer {
         })
     }
 
-    pub async fn start(&self) -> KafkaResult<()> {
+    /// Consume until `shutdown` is cancelled (or a fatal error occurs).
+    pub async fn start(&self, shutdown: &CancellationToken) -> KafkaResult<()> {
         let mut message_stream = self.consumer.stream();
+        // Next offset to resume from, per partition, for everything fully handled.
+        let mut processed: HashMap<(String, i32), i64> = HashMap::new();
 
-        while let Some(message_result) = message_stream.next().await {
+        loop {
+            let message_result = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => break,
+                next = message_stream.next() => match next {
+                    Some(result) => result,
+                    None => break,
+                },
+            };
             let message = match message_result {
                 Ok(message) => message,
                 Err(e) => {
@@ -134,39 +163,97 @@ impl EventConsumer {
             let key = message.key().unwrap_or_default();
             let payload = message.payload().unwrap_or_default();
 
-            if let Err(err) = self.process_with_retry(key, payload).await {
-                tracing::error!(
-                    topic = message.topic(),
-                    partition = message.partition(),
-                    offset = message.offset(),
-                    "Giving up on message, sending to {}: {err}",
-                    self.dead_letter_topic
-                );
-                // If the DLQ itself is unreachable, bail out *without* committing so the
-                // message is redelivered after restart rather than lost.
-                self.send_to_dead_letter(&message, &err).await?;
+            match self.process_with_retry(key, payload, shutdown).await {
+                Outcome::Handled => {}
+                Outcome::Interrupted => {
+                    tracing::info!(
+                        topic = message.topic(),
+                        partition = message.partition(),
+                        offset = message.offset(),
+                        "Shutting down mid-retry; leaving message uncommitted for redelivery"
+                    );
+                    break;
+                }
+                Outcome::GaveUp(err) => {
+                    tracing::error!(
+                        topic = message.topic(),
+                        partition = message.partition(),
+                        offset = message.offset(),
+                        "Giving up on message, sending to {}: {err}",
+                        self.dead_letter_topic
+                    );
+                    // If the DLQ itself is unreachable, bail out *without* committing so the
+                    // message is redelivered after restart rather than lost.
+                    self.send_to_dead_letter(&message, &err).await?;
+                }
             }
 
             self.consumer
                 .commit_message(&message, CommitMode::Async)
                 .map_err(|e| KafkaError::MessageDelivery(e.to_string()))?;
+            processed.insert(
+                (message.topic().to_string(), message.partition()),
+                message.offset() + 1,
+            );
         }
+
+        self.close(&processed);
         Ok(())
     }
 
-    async fn process_with_retry(&self, key: &[u8], payload: &[u8]) -> KafkaResult<()> {
+    /// Make sure the last commits have landed, then leave the group.
+    fn close(&self, processed: &HashMap<(String, i32), i64>) {
+        if !processed.is_empty() {
+            let mut offsets = TopicPartitionList::new();
+            for ((topic, partition), offset) in processed {
+                let _ = offsets.add_partition_offset(topic, *partition, Offset::Offset(*offset));
+            }
+            // Only commit for partitions we still own; after a rebalance the new owner's
+            // position wins.
+            if let Ok(assigned) = self.consumer.assignment() {
+                let owned: Vec<(String, i32)> = assigned
+                    .elements()
+                    .iter()
+                    .map(|e| (e.topic().to_string(), e.partition()))
+                    .collect();
+                let mut ours = TopicPartitionList::new();
+                for e in offsets.elements() {
+                    if owned.contains(&(e.topic().to_string(), e.partition())) {
+                        let _ = ours.add_partition_offset(e.topic(), e.partition(), e.offset());
+                    }
+                }
+                if ours.count() > 0 {
+                    if let Err(e) = self.consumer.commit(&ours, CommitMode::Sync) {
+                        tracing::warn!(group = self.group_id, "Final commit failed: {e}");
+                    }
+                }
+            }
+        }
+        self.consumer.unsubscribe();
+        tracing::info!(group = self.group_id, "Consumer stopped and left the group");
+    }
+
+    async fn process_with_retry(
+        &self,
+        key: &[u8],
+        payload: &[u8],
+        shutdown: &CancellationToken,
+    ) -> Outcome {
         let mut attempt = 0;
         let mut backoff = Duration::from_millis(100);
 
         loop {
             match self.handler.handle(key, payload).await {
-                Ok(()) => return Ok(()),
-                Err(e) if !e.is_retryable() => return Err(e),
-                Err(e) if attempt + 1 >= self.max_retries => return Err(e),
+                Ok(()) => return Outcome::Handled,
+                Err(e) if !e.is_retryable() => return Outcome::GaveUp(e),
+                Err(e) if attempt + 1 >= self.max_retries => return Outcome::GaveUp(e),
                 Err(e) => {
                     attempt += 1;
                     tracing::warn!("Attempt {attempt} failed, retrying in {backoff:?}: {e}");
-                    tokio::time::sleep(backoff).await;
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return Outcome::Interrupted,
+                        _ = tokio::time::sleep(backoff) => {}
+                    }
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                 }
             }

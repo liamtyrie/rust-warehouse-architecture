@@ -1,34 +1,83 @@
 //! Stow (put-away): consumes `ItemsReceived`, chooses bins, and publishes `ItemStowed`.
 //!
-//! The service runs its outbox relay in-process alongside the consumer. They only share the
-//! database, so the relay could equally be split out into its own service like `inbound-relay`.
+//! The outbox relay runs in-process alongside the consumers. They only share the database, so
+//! the relay could equally be split out into its own service like `inbound-relay`.
+//!
+//! Subcommands (start-up work runs once as a Kubernetes Job, not in every replica, so replicas
+//! can't race each other syncing the layout):
+//! - `setup`: indexes, Kafka topics, and syncing bins with the site layout. Re-run whenever the
+//!   layout changes.
+//! - `run` (default): stow until shut down.
+//!
+//! Environment: `WAREHOUSE_CONFIG` (layout file), `HEALTH_PORT` (default 8093), plus the usual
+//! `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`, `RUST_LOG`.
 
 mod bins;
 mod catalog;
 mod handler;
 mod model;
 
+use std::process::ExitCode;
+
 use catalog::ProductReplicaHandler;
-use common_events::topics;
+use clap::{Parser, Subcommand};
+use common_events::topics::{self, TopicSpec};
 use common_kafka::{EventConsumer, EventProducer, KafkaConfig, TopicAdmin};
 use common_layout::WarehouseConfig;
 use common_outbox::{Outbox, OutboxRelay, RelayConfig};
+use common_runtime::{
+    checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
+};
 use handler::StowHandler;
 use mongodb::{bson::doc, IndexModel};
-use tracing_subscriber::EnvFilter;
 
 const DB_NAME: &str = "warehouse_stow";
 const CONSUMER_GROUP: &str = "stow-service";
 const CATALOG_CONSUMER_GROUP: &str = "stow-service.catalog";
+const HEALTH_PORT: u16 = 8093;
+
+#[derive(Parser)]
+#[command(about = "Stow: puts received stock away into bins")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create indexes and topics, and sync bins with the layout. Idempotent; run before `run`
+    /// and whenever the layout changes.
+    Setup,
+    /// Stow until shut down (the default).
+    Run,
+}
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+async fn main() -> ExitCode {
+    common_runtime::init_logging();
+    let result = match Cli::parse().command.unwrap_or(Command::Run) {
+        Command::Setup => setup().await,
+        Command::Run => run().await,
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
-    // Load and validate the site layout before touching anything else: a bad config should stop
-    // the service at start-up, not half-way through stowing.
+fn topics() -> Vec<TopicSpec> {
+    topics::for_service(
+        &[topics::ITEM_STOWED],
+        &[topics::ITEMS_RECEIVED, topics::PRODUCT_DETAILS_CHANGED],
+    )
+}
+
+async fn setup() -> Result<(), BoxError> {
+    // Validate the layout before touching anything: a bad config should fail the Job, not
+    // half-apply.
     let site = WarehouseConfig::from_env()?;
     let layout = site.bins()?;
 
@@ -36,9 +85,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let outbox = Outbox::new(db.clone());
     outbox.ensure_indexes().await?;
 
-    let handler = StowHandler::new(outbox.clone());
+    let handler = StowHandler::new(outbox);
     let report = bins::sync_layout(handler.bins(), handler.bays(), &layout).await?;
     handler.bins().create_indexes(bins::indexes()).await?;
+    db.collection::<model::StowedItem>("stowed_items")
+        .create_indexes([
+            IndexModel::builder().keys(doc! { "receipt_id": 1 }).build(),
+            IndexModel::builder().keys(doc! { "sku": 1 }).build(),
+        ])
+        .await?;
     tracing::info!(
         site = site.site.id,
         bins = layout.len(),
@@ -50,21 +105,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         unchanged = report.unchanged,
         "Bin layout synchronised"
     );
-    db.collection::<model::StowedItem>("stowed_items")
-        .create_indexes([
-            IndexModel::builder().keys(doc! { "receipt_id": 1 }).build(),
-            IndexModel::builder().keys(doc! { "sku": 1 }).build(),
-        ])
+
+    TopicAdmin::new(&KafkaConfig::from_env())?
+        .ensure_topics(&topics())
         .await?;
+    tracing::info!("Setup complete");
+    Ok(())
+}
+
+async fn run() -> Result<(), BoxError> {
+    let shutdown = shutdown_token();
+    let db = common_outbox::connect(DB_NAME).await?;
+    let outbox = Outbox::new(db.clone());
+    let handler = StowHandler::new(outbox.clone());
+
+    if handler.bins().estimated_document_count().await? == 0 {
+        return Err("no bins in the database: run `stow-service setup` first".into());
+    }
 
     let products = handler.products().clone();
     let kafka = KafkaConfig::from_env();
-    TopicAdmin::new(&kafka)?
-        .ensure_topics(&topics::for_service(
-            &[topics::ITEM_STOWED],
-            &[topics::ITEMS_RECEIVED, topics::PRODUCT_DETAILS_CHANGED],
-        ))
-        .await?;
 
     // One producer (one connection) for the whole service. Clones share it: the relay
     // publishes ItemStowed through it, and both consumers dead-letter through it.
@@ -77,7 +137,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(handler),
         producer.clone(),
     )?;
-
     // Keeps the local product copy current. Separate consumer group, so catalog updates are
     // never stuck behind a slow stow.
     let catalog_consumer = EventConsumer::new(
@@ -88,13 +147,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         producer,
     )?;
 
+    let health = Health::new("stow-service");
+    health.watch("mongodb", checks::INTERVAL, &shutdown, checks::mongo(db));
+    health.watch(
+        "kafka",
+        checks::INTERVAL,
+        &shutdown,
+        checks::kafka(&kafka, topics().into_iter().map(|t| t.name).collect())?,
+    );
+    health.mark_started();
     tracing::info!(topic = topics::ITEMS_RECEIVED, "Stow service started");
 
-    tokio::select! {
-        result = consumer.start() => result?,
-        result = catalog_consumer.start() => result?,
-        _ = relay.run() => {}
-        _ = tokio::signal::ctrl_c() => tracing::info!("Shutting down"),
-    }
-    Ok(())
+    run_components(
+        &shutdown,
+        vec![
+            Component::new(
+                "health",
+                health.serve(port_from_env(HEALTH_PORT), shutdown.clone()),
+            ),
+            Component::new("items-received consumer", consumer.start(&shutdown)),
+            Component::new("catalog consumer", catalog_consumer.start(&shutdown)),
+            Component::new("outbox relay", async {
+                relay.run(&shutdown).await;
+                Ok::<_, BoxError>(())
+            }),
+        ],
+    )
+    .await
 }

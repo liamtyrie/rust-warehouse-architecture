@@ -42,6 +42,7 @@ crates/                    shared libraries
   common-outbox/           transactional outbox, inbox de-duplication, relay
   common-kafka/            producer, consumer (retry, manual commit, dead-letter), topic admin, errors
   common-layout/           site configuration: expands config/warehouse.toml into bins and validates it
+  common-runtime/          process plumbing: logging, SIGTERM shutdown, health endpoints
 services/                  long-running processes
   catalog-service/         product master data → ProductDetailsChanged
   inbound-relay/           publishes the inbound outbox (ItemsReceived) to Kafka
@@ -70,7 +71,7 @@ Services never call each other. When one needs another's data, it keeps its own 
 
 ### Kafka topics
 
-Topics are declared in [`crates/common-events/src/topics.rs`](crates/common-events/src/topics.rs). The broker doesn't auto-create topics, so a mistyped topic name fails instead of silently creating a new topic. Each service creates the topics it uses at start-up.
+Topics are declared in [`crates/common-events/src/topics.rs`](crates/common-events/src/topics.rs). The broker doesn't auto-create topics, so a mistyped topic name fails instead of silently creating a new topic. Each service's `setup` command creates the topics it uses.
 
 | Topic | Partitions | Retention |
 |---|---|---|
@@ -95,7 +96,14 @@ When a message is dead-lettered, its original headers are kept and the failure d
 ```sh
 docker compose -f deploy/compose/docker-compose.yml up -d
 
-# Each in its own terminal; start the catalog first so stow knows the products.
+# One-off setup: indexes, topics, and syncing bins with the layout. Safe to re-run.
+cargo run -p catalog-service -- setup
+cargo run -p inbound-relay -- setup
+cargo run -p stow-service -- setup        # re-run whenever config/warehouse.toml changes
+cargo run -p inventory-service -- setup
+cargo run -p catalog-service -- import    # load seed/products.csv (or --csv <file>)
+
+# Each in its own terminal (`run` is the default subcommand)
 cargo run -p catalog-service
 cargo run -p stow-service
 cargo run -p inventory-service
@@ -107,6 +115,24 @@ SCAN_DELAY_MS=0 cargo run -p dock-simulator
 # Watch a topic
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
 ```
+
+### Running in a container platform
+
+Everything runs locally, but the services follow the conventions Kubernetes (or any orchestrator) expects, so moving them is a deployment change rather than a code change:
+
+- **Start-up work runs as a separate step.** `setup` and `import` are one-off commands (Kubernetes Jobs). They are not run by every replica at start-up, so replicas can't race each other, for example over syncing the layout. `run` refuses to start if setup hasn't happened.
+- **Graceful shutdown.** On SIGTERM or Ctrl-C, consumers finish the message they're handling, commit their offsets, and leave the consumer group, so the remaining replicas take over those partitions within seconds instead of waiting for a session timeout. The outbox relays flush the producer before they stop. A message that is waiting to be retried is left uncommitted, and another replica picks it up. If any part of a service stops unexpectedly, the whole process exits with an error, so the orchestrator restarts it.
+- **Health endpoints.** Each service serves `GET /healthz` (liveness: the process is responding) and `GET /readyz` (readiness: started, not shutting down, and MongoDB and Kafka checks passing in the last 30 s, including that the service's topics exist). `/readyz` returns 503 with a JSON body that names the failing check. Only readiness depends on MongoDB and Kafka, so an outage takes replicas out of rotation without restarting them all.
+
+  | Service | Default port (`HEALTH_PORT`) |
+  |---|---|
+  | catalog-service | 8091 |
+  | inbound-relay | 8092 |
+  | stow-service | 8093 |
+  | inventory-service | 8094 |
+
+- **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
+- **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.
 
 ### Configuring a site
 

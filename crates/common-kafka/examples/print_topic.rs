@@ -34,5 +34,11 @@ async fn main() -> KafkaResult<()> {
         Box::new(MessagePrinter),
         EventProducer::new(&config)?,
     )?;
-    consumer.start().await
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        stop.cancel();
+    });
+    consumer.start(&shutdown).await
 }

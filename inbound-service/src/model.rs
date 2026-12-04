@@ -1,16 +1,23 @@
+use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+/// One line of the simulated delivery manifest.
+#[derive(Debug, Deserialize)]
 pub struct CsvRow {
     pub shipment_id: u64,
     pub product_id: u64,
     pub quantity: u32,
 }
 
-#[derive(Serialize, Debug)]
-pub struct RowWithUser {
-    pub user_id: u64,
+/// The inbound service's record of a scan at the dock. This is the business state that the
+/// `ItemsReceived` event describes; both are written in the same transaction.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Receipt {
+    #[serde(rename = "_id")]
+    pub receipt_id: String,
     pub shipment_id: u64,
-    pub product_id: u64,
+    pub sku: u64,
     pub quantity: u32,
+    pub received_by: u64,
+    pub received_at: DateTime,
 }

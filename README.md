@@ -48,6 +48,7 @@ services/                  long-running processes
   inbound-relay/           publishes the inbound outbox (ItemsReceived) to Kafka
   stow-service/            ItemsReceived → random stow into a bin that fits → ItemStowed
   inventory-service/       stock movements → balances + append-only ledger → StockLevelChanged
+  problem-solve-service/   cases for damaged or unplaceable stock; a person decides what happens
   warehouse-api/           read-only backend for the dashboard; also serves it
 tools/
   dock-simulator/          simulates associates scanning deliveries → receipts + ItemsReceived
@@ -68,10 +69,32 @@ docs/                      diagrams
 | `inbound.items-received` | dock-simulator (via inbound-relay) | stow |
 | `stow.item-stowed` | stow | inventory |
 | `inventory.stock-level-changed` | inventory | (allocation, next) |
+| `problem-solve.reported` | dock-simulator (via inbound-relay), stow | problem solve |
+| `problem-solve.resolved` | problem solve | stow (restows) |
 
-Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`).
+Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`).
 
 Services never call each other. When one needs another's data, it keeps its own copy built from events. For example, stow keeps a copy of the product catalog. Product events carry the full product and a version number, so the copy stays correct even when events are replayed or arrive out of order.
+
+### Problem Solve
+
+Some stock can't go straight from the dock to a bin. As in an Amazon building, it's taken to **Problem Solve**, where a person decides what happens to it:
+
+- **Damaged on arrival.** When a carton is opened at receive, some units may be damaged. They're recorded on the receipt and reported to Problem Solve. The rest of the scan carries on to stow, all in the same transaction.
+- **Nowhere to put it.** Stow puts away what fits and reports the rest: either the suitable bins are full (`no_space`), or no location in the layout could ever take the product (`no_compatible_location`). This also happens in one transaction, so a partly stowed delivery never loses units. Before Problem Solve existed, these deliveries were retried and then dead-lettered.
+
+Each report opens a case in `problem-solve-service`. Cases are resolved from the dashboard's Problem Solve page, or with `POST /api/cases/{id}/resolve`:
+
+| Resolution | What happens to the units |
+|---|---|
+| Restow | Back to stow (for example, space has been freed, or the item wasn't really damaged). If they still don't fit, they come back as a new case. |
+| Return to vendor, Liquidate, Donate, Dispose | They leave the building. |
+
+A case can only be resolved once; a second attempt gets `409`. Every unit received is accounted for:
+
+```
+received = stowed + open in Problem Solve + resolved out of the building (anything but restow)
+```
 
 ### Kafka topics
 
@@ -81,6 +104,7 @@ Topics are declared in [`crates/common-events/src/topics.rs`](crates/common-even
 |---|---|---|
 | `catalog.product-details-changed` | 3 | compacted: the latest version of each product is kept forever, so a new service can rebuild its copy from the start of the topic |
 | `inbound.items-received`, `stow.item-stowed`, `inventory.stock-level-changed` | 6 | 7 days |
+| `problem-solve.reported`, `problem-solve.resolved` | 3 | 7 days |
 | `<topic>.dlq` | 1 | 30 days |
 
 With 6 partitions, up to 6 instances of a service can share the work, and 1, 2, 3 or 6 instances split it evenly. Partitions are never added automatically, because adding them changes which partition each key maps to and breaks per-key ordering. Each service uses a single Kafka producer, shared by its outbox relay and its consumers' dead-lettering.
@@ -105,6 +129,7 @@ cargo run -p catalog-service -- setup
 cargo run -p inbound-relay -- setup
 cargo run -p stow-service -- setup        # re-run whenever config/warehouse.toml changes
 cargo run -p inventory-service -- setup
+cargo run -p problem-solve-service -- setup
 cargo run -p catalog-service -- import    # load seed/products.csv (or --csv <file>)
 
 # Each in its own terminal (`run` is the default subcommand)
@@ -112,8 +137,10 @@ cargo run -p catalog-service
 cargo run -p stow-service
 cargo run -p inventory-service
 cargo run -p inbound-relay
+cargo run -p problem-solve-service
 
-# Then simulate a shift at the dock (omit SCAN_DELAY_MS for realistic pacing)
+# Then simulate a shift at the dock (omit SCAN_DELAY_MS for realistic pacing;
+# DAMAGE_RATE is the share of scans with damaged units, default 0.02)
 SCAN_DELAY_MS=0 cargo run -p dock-simulator
 
 # Watch a topic
@@ -150,6 +177,7 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
   | inbound-relay | 8092 |
   | stow-service | 8093 |
   | inventory-service | 8094 |
+  | problem-solve-service | 8095 |
 
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
 - **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.

@@ -18,5 +18,5 @@ spec:
       labels:
         app.kubernetes.io/name: dock-simulator
     spec:
-      {{- include "warehouse.jobPod" (dict "ctx" . "name" "dock-simulator" "command" (list "dock-simulator") "extraEnv" (list (dict "name" "SCAN_DELAY_MS" "value" (toString .Values.dockSimulator.scanDelayMs)) (dict "name" "SHIFTS" "value" (toString .Values.dockSimulator.shifts)))) | nindent 6 }}
+      {{- include "warehouse.jobPod" (dict "ctx" . "name" "dock-simulator" "command" (list "dock-simulator") "extraEnv" (list (dict "name" "SCAN_DELAY_MS" "value" (toString .Values.dockSimulator.scanDelayMs)) (dict "name" "SHIFTS" "value" (toString .Values.dockSimulator.shifts)) (dict "name" "DAMAGE_RATE" "value" (toString .Values.dockSimulator.damageRate)))) | nindent 6 }}
 {{- end }}

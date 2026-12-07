@@ -1,0 +1,22 @@
+import { createRouter, createWebHistory } from 'vue-router'
+
+export const pages = [
+  { path: '/', name: 'overview', title: 'Overview', component: () => import('@/pages/OverviewPage.vue') },
+  { path: '/receiving', name: 'receiving', title: 'Receiving', component: () => import('@/pages/ReceivingPage.vue') },
+  { path: '/storage', name: 'storage', title: 'Storage', component: () => import('@/pages/StoragePage.vue') },
+  { path: '/inventory', name: 'inventory', title: 'Inventory', component: () => import('@/pages/InventoryPage.vue') },
+  { path: '/catalog', name: 'catalog', title: 'Catalog', component: () => import('@/pages/CatalogPage.vue') },
+  { path: '/kafka', name: 'kafka', title: 'Kafka', component: () => import('@/pages/KafkaPage.vue') },
+] as const
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    ...pages.map(({ path, name, title, component }) => ({ path, name, component, meta: { title } })),
+    { path: '/:pathMatch(.*)*', redirect: '/' },
+  ],
+})
+
+router.afterEach((to) => {
+  document.title = `${(to.meta.title as string) ?? 'Warehouse'} · Warehouse`
+})

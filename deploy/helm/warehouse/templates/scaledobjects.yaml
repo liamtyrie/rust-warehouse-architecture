@@ -1,0 +1,42 @@
+{{- /*
+KEDA autoscaling on Kafka consumer lag. KEDA reads the group's lag and drives an HPA:
+replicas = ceil(total lag / lagThreshold), clamped to [minReplicas, maxReplicas], and never more
+than the topic's partition count (allowIdleConsumers: false).
+*/ -}}
+{{- range $name, $svc := .Values.services }}
+{{- with $svc.autoscaling }}
+{{- if .enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "warehouse.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  scaleTargetRef:
+    name: {{ $name }}
+  minReplicaCount: {{ .minReplicas }}
+  maxReplicaCount: {{ .maxReplicas }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: {{ $.Values.autoscaling.scaleDownStabilizationSeconds }}
+          policies:
+            - type: Pods
+              value: {{ $.Values.autoscaling.scaleDownPodsPerMinute }}
+              periodSeconds: 60
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: {{ $.Values.kafka.brokers | quote }}
+        consumerGroup: {{ .consumerGroup | quote }}
+        topic: {{ .topic | quote }}
+        lagThreshold: {{ .lagThreshold | quote }}
+        offsetResetPolicy: earliest
+        allowIdleConsumers: "false"
+{{- end }}
+{{- end }}
+{{- end }}

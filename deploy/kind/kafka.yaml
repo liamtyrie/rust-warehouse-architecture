@@ -17,7 +17,7 @@ spec:
     size: 5Gi
     deleteClaim: true
   resources:
-    requests: { cpu: 200m, memory: 768Mi }
+    requests: { cpu: 100m, memory: 768Mi }
     limits: { memory: 1Gi }
   jvmOptions:
     -Xms: 512m

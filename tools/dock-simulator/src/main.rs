@@ -9,6 +9,8 @@
 //! Environment:
 //! - `SCAN_DELAY_MS`  max pause between scans (default 9000; set to 0 to run flat out)
 //! - `INBOUND_CSV`    path to the delivery manifest (default: seed/inbound-stock.csv)
+//! - `SHIFTS`         shifts to run back to back (default 1; ~100 scans each). Raise it, or
+//!   run several copies (one per dock door), to put the downstream services under load.
 
 use std::time::Duration;
 
@@ -49,6 +51,10 @@ async fn main() -> Result<(), common_runtime::BoxError> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(9000);
+    let shifts: u32 = std::env::var("SHIFTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
 
     let csv_rows: Vec<CsvRow> = ReaderBuilder::new()
         .has_headers(true)
@@ -61,35 +67,38 @@ async fn main() -> Result<(), common_runtime::BoxError> {
         return Ok(());
     }
 
-    for associate_id in ASSOCIATE_IDS {
-        tracing::info!(associate_id, "Associate starting at the dock");
+    for shift in 1..=shifts {
+        tracing::info!(shift, of = shifts, "Shift starting");
+        for associate_id in ASSOCIATE_IDS {
+            tracing::info!(associate_id, "Associate starting at the dock");
 
-        // Pick the rows up-front: `ThreadRng` can't be held across an `.await`.
-        let (selected_rows, delays): (Vec<&CsvRow>, Vec<u64>) = {
-            let mut rng = rand::rng();
-            let row_count: usize = rng.random_range(5..=10);
-            csv_rows
-                .sample(&mut rng, row_count)
-                .map(|row| (row, rng.random_range(max_delay_ms / 3..=max_delay_ms)))
-                .unzip()
-        };
+            // Pick the rows up-front: `ThreadRng` can't be held across an `.await`.
+            let (selected_rows, delays): (Vec<&CsvRow>, Vec<u64>) = {
+                let mut rng = rand::rng();
+                let row_count: usize = rng.random_range(5..=10);
+                csv_rows
+                    .sample(&mut rng, row_count)
+                    .map(|row| (row, rng.random_range(max_delay_ms / 3..=max_delay_ms)))
+                    .unzip()
+            };
 
-        for (row, delay) in selected_rows.into_iter().zip(delays) {
-            let receipt_id = receive(&outbox, &receipts, row, associate_id).await?;
-            tracing::info!(
-                receipt_id,
-                shipment_id = row.shipment_id,
-                sku = row.product_id,
-                quantity = row.quantity,
-                "Scanned"
-            );
+            for (row, delay) in selected_rows.into_iter().zip(delays) {
+                let receipt_id = receive(&outbox, &receipts, row, associate_id).await?;
+                tracing::info!(
+                    receipt_id,
+                    shipment_id = row.shipment_id,
+                    sku = row.product_id,
+                    quantity = row.quantity,
+                    "Scanned"
+                );
 
-            tokio::select! {
-                _ = shutdown.cancelled() => {
-                    tracing::info!("Stopped early on shutdown request");
-                    return Ok(());
+                tokio::select! {
+                    _ = shutdown.cancelled() => {
+                        tracing::info!("Stopped early on shutdown request");
+                        return Ok(());
+                    }
+                    _ = sleep(Duration::from_millis(delay)) => {}
                 }
-                _ = sleep(Duration::from_millis(delay)) => {}
             }
         }
     }

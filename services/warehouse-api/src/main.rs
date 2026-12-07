@@ -1,0 +1,184 @@
+//! Backend for the dashboard (`client/`). Read-only: it never changes anything.
+//!
+//! - `GET /api/overview`: every service's readiness and outbox backlog, and the event pipeline
+//!   from Kafka (topics, consumer-group lag, dead-letter counts), in one call.
+//! - `GET /api/services/{service}/{path}`: passes through to that service's own read-only
+//!   `/api/{path}`. Services own their data; this just gives the browser one address.
+//! - Everything else: the built dashboard from `STATIC_DIR`, if set (single origin, no CORS).
+//!
+//! Environment:
+//! - `SERVICES`: `name=url,...` (default: the local ports 8091–8094)
+//! - `STATIC_DIR`: built dashboard to serve (e.g. `client/dist`)
+//! - `HEALTH_PORT`: HTTP port (default 8090), plus the usual `KAFKA_BROKERS`, `LOG_FORMAT`
+
+mod overview;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use common_kafka::{GroupInspector, KafkaConfig};
+use common_runtime::{
+    health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
+};
+use serde_json::json;
+use tower_http::services::{ServeDir, ServeFile};
+
+const HTTP_PORT: u16 = 8090;
+const DEFAULT_SERVICES: &str = "catalog-service=http://localhost:8091,\
+    inbound-relay=http://localhost:8092,\
+    stow-service=http://localhost:8093,\
+    inventory-service=http://localhost:8094";
+
+#[derive(Clone)]
+pub struct AppState {
+    http: reqwest::Client,
+    /// (name, base URL), in pipeline order.
+    services: Arc<Vec<(String, String)>>,
+    inspector: Arc<GroupInspector>,
+}
+
+impl AppState {
+    fn base_url(&self, service: &str) -> Option<&str> {
+        self.services
+            .iter()
+            .find(|(name, _)| name == service)
+            .map(|(_, url)| url.as_str())
+    }
+}
+
+fn parse_services(spec: &str) -> Result<Vec<(String, String)>, BoxError> {
+    spec.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|entry| {
+            let (name, url) = entry
+                .split_once('=')
+                .ok_or_else(|| format!("SERVICES entry {entry:?} should be name=url"))?;
+            Ok((
+                name.trim().to_string(),
+                url.trim().trim_end_matches('/').to_string(),
+            ))
+        })
+        .collect()
+}
+
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    common_runtime::init_logging();
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), BoxError> {
+    let shutdown = shutdown_token();
+    let services = parse_services(
+        &std::env::var("SERVICES").unwrap_or_else(|_| DEFAULT_SERVICES.to_string()),
+    )?;
+    let state = AppState {
+        http: reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()?,
+        services: Arc::new(services),
+        inspector: Arc::new(GroupInspector::new(
+            &KafkaConfig::from_env(),
+            Duration::from_secs(3),
+        )),
+    };
+
+    let mut routes = Router::new()
+        .route("/api/overview", get(overview::overview))
+        .route("/api/services/{service}/{*path}", get(proxy))
+        .with_state(state);
+    if let Ok(dir) = std::env::var("STATIC_DIR") {
+        // Unknown paths get index.html so client-side routes survive a page refresh.
+        let index = ServeFile::new(format!("{dir}/index.html"));
+        routes = routes.fallback_service(ServeDir::new(&dir).not_found_service(index));
+        tracing::info!(dir, "Serving the dashboard");
+    }
+
+    let health = Health::new("warehouse-api");
+    health.mark_started();
+    run_components(
+        &shutdown,
+        vec![Component::new(
+            "http",
+            health.serve_with(routes, port_from_env(HTTP_PORT), shutdown.clone()),
+        )],
+    )
+    .await
+}
+
+/// `GET /api/services/{service}/{path}` → `GET {service}/api/{path}`, response passed through.
+async fn proxy(
+    State(state): State<AppState>,
+    Path((service, path)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let Some(base) = state.base_url(&service) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("unknown service {service}") })),
+        )
+            .into_response();
+    };
+    let mut url = format!("{base}/api/{path}");
+    if let Some(query) = query {
+        url.push('?');
+        url.push_str(&query);
+    }
+    let response = match state.http.get(&url).send().await {
+        Ok(response) => response,
+        Err(e) => {
+            tracing::debug!(url, "Proxy request failed: {e}");
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("{service} is unreachable") })),
+            )
+                .into_response();
+        }
+    };
+    let status =
+        StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    match response.bytes().await {
+        Ok(body) => (
+            status,
+            [(header::CONTENT_TYPE, "application/json")],
+            Body::from(body),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("{service}: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_service_list() {
+        let services = parse_services("a=http://x:1/, b = http://y:2 ,").unwrap();
+        assert_eq!(
+            services,
+            vec![
+                ("a".to_string(), "http://x:1".to_string()),
+                ("b".to_string(), "http://y:2".to_string())
+            ]
+        );
+        assert!(parse_services("nope").is_err());
+    }
+}

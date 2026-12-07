@@ -12,6 +12,7 @@
 //! Environment: `WAREHOUSE_CONFIG` (layout file), `HEALTH_PORT` (default 8093), plus the usual
 //! `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`, `RUST_LOG`.
 
+mod api;
 mod bins;
 mod catalog;
 mod handler;
@@ -92,6 +93,8 @@ async fn setup() -> Result<(), BoxError> {
         .create_indexes([
             IndexModel::builder().keys(doc! { "receipt_id": 1 }).build(),
             IndexModel::builder().keys(doc! { "sku": 1 }).build(),
+            // Recent put-aways, for the dashboard.
+            IndexModel::builder().keys(doc! { "stowed_at": -1 }).build(),
         ])
         .await?;
     tracing::info!(
@@ -148,7 +151,12 @@ async fn run() -> Result<(), BoxError> {
     )?;
 
     let health = Health::new("stow-service");
-    health.watch("mongodb", checks::INTERVAL, &shutdown, checks::mongo(db));
+    health.watch(
+        "mongodb",
+        checks::INTERVAL,
+        &shutdown,
+        checks::mongo(db.clone()),
+    );
     health.watch(
         "kafka",
         checks::INTERVAL,
@@ -163,7 +171,11 @@ async fn run() -> Result<(), BoxError> {
         vec![
             Component::new(
                 "health",
-                health.serve(port_from_env(HEALTH_PORT), shutdown.clone()),
+                health.serve_with(
+                    api::routes(db),
+                    port_from_env(HEALTH_PORT),
+                    shutdown.clone(),
+                ),
             ),
             Component::new("items-received consumer", consumer.start(&shutdown)),
             Component::new("catalog consumer", catalog_consumer.start(&shutdown)),

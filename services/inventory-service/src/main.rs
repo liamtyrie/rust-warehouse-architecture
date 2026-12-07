@@ -7,6 +7,7 @@
 //! Subcommands: `setup` (indexes and topics; run once as a Job) and `run` (the default).
 //! Environment: `HEALTH_PORT` (default 8094), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
 
+mod api;
 mod handler;
 mod model;
 
@@ -20,7 +21,7 @@ use common_runtime::{
     checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
 };
 use handler::InventoryHandler;
-use model::{BinStock, LedgerEntry};
+use model::{BinStock, LedgerEntry, SkuStock};
 use mongodb::{bson::doc, IndexModel};
 
 const DB_NAME: &str = "warehouse_inventory";
@@ -72,11 +73,18 @@ async fn setup() -> Result<(), BoxError> {
         ])
         .await?;
     db.collection::<LedgerEntry>("ledger")
-        .create_index(
+        .create_indexes([
             IndexModel::builder()
                 .keys(doc! { "sku": 1, "occurred_at": 1 })
                 .build(),
-        )
+            // Recent movements, for the dashboard.
+            IndexModel::builder()
+                .keys(doc! { "occurred_at": -1 })
+                .build(),
+        ])
+        .await?;
+    db.collection::<SkuStock>("sku_stock")
+        .create_index(IndexModel::builder().keys(doc! { "on_hand": -1 }).build())
         .await?;
     TopicAdmin::new(&KafkaConfig::from_env())?
         .ensure_topics(&topics())
@@ -103,7 +111,12 @@ async fn run() -> Result<(), BoxError> {
     )?;
 
     let health = Health::new("inventory-service");
-    health.watch("mongodb", checks::INTERVAL, &shutdown, checks::mongo(db));
+    health.watch(
+        "mongodb",
+        checks::INTERVAL,
+        &shutdown,
+        checks::mongo(db.clone()),
+    );
     health.watch(
         "kafka",
         checks::INTERVAL,
@@ -118,7 +131,11 @@ async fn run() -> Result<(), BoxError> {
         vec![
             Component::new(
                 "health",
-                health.serve(port_from_env(HEALTH_PORT), shutdown.clone()),
+                health.serve_with(
+                    api::routes(db),
+                    port_from_env(HEALTH_PORT),
+                    shutdown.clone(),
+                ),
             ),
             Component::new("item-stowed consumer", consumer.start(&shutdown)),
             Component::new("outbox relay", async {

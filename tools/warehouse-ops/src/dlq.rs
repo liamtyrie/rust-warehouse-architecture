@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use common_events::topics;
 use common_kafka::consumer::dlq_headers;
+use common_kafka::inspect::{self, PartitionPosition};
 use common_kafka::{EventProducer, KafkaConfig, TopicAdmin};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer};
 use rdkafka::message::{Headers, Message};
@@ -50,70 +51,8 @@ fn resolve(topic: &str) -> String {
     }
 }
 
-/// Where each partition of a dead-letter topic stands.
-struct PartitionPosition {
-    partition: i32,
-    /// Oldest offset still retained.
-    low: i64,
-    /// Offset the next message will get.
-    high: i64,
-    /// First message not yet replayed or skipped.
-    pending_from: i64,
-}
-
-impl PartitionPosition {
-    fn total(&self) -> i64 {
-        self.high - self.low
-    }
-
-    fn pending(&self) -> i64 {
-        self.high - self.pending_from
-    }
-}
-
 fn positions(consumer: &BaseConsumer, topic: &str) -> Result<Vec<PartitionPosition>> {
-    let metadata = consumer.fetch_metadata(Some(topic), TIMEOUT)?;
-    let partitions: Vec<i32> = metadata
-        .topics()
-        .iter()
-        .find(|t| t.name() == topic)
-        .filter(|t| t.error().is_none())
-        .map(|t| t.partitions().iter().map(|p| p.id()).collect())
-        .unwrap_or_default();
-    if partitions.is_empty() {
-        return Err(format!("topic {topic} does not exist").into());
-    }
-
-    let mut query = TopicPartitionList::new();
-    for p in &partitions {
-        query.add_partition(topic, *p);
-    }
-    let committed = consumer.committed_offsets(query, TIMEOUT)?;
-    let committed: HashMap<i32, i64> = committed
-        .elements_for_topic(topic)
-        .iter()
-        .filter_map(|e| match e.offset() {
-            Offset::Offset(o) => Some((e.partition(), o)),
-            _ => None,
-        })
-        .collect();
-
-    let mut result = Vec::new();
-    for partition in partitions {
-        let (low, high) = consumer.fetch_watermarks(topic, partition, TIMEOUT)?;
-        let pending_from = committed
-            .get(&partition)
-            .copied()
-            .unwrap_or(low)
-            .clamp(low, high);
-        result.push(PartitionPosition {
-            partition,
-            low,
-            high,
-            pending_from,
-        });
-    }
-    Ok(result)
+    Ok(inspect::positions(consumer, topic, TIMEOUT)?)
 }
 
 struct DeadLetter {
@@ -138,15 +77,13 @@ impl DeadLetter {
 /// when `all`) up to the current end.
 fn read(consumer: &BaseConsumer, topic: &str, all: bool) -> Result<Vec<DeadLetter>> {
     let positions = positions(consumer, topic)?;
-    let pending_from: HashMap<i32, i64> = positions
-        .iter()
-        .map(|p| (p.partition, p.pending_from))
-        .collect();
+    let pending_from: HashMap<i32, i64> =
+        positions.iter().map(|p| (p.partition, p.next())).collect();
 
     let mut assignment = TopicPartitionList::new();
     let mut end: HashMap<i32, i64> = HashMap::new();
     for p in &positions {
-        let start = if all { p.low } else { p.pending_from };
+        let start = if all { p.low } else { p.next() };
         if start < p.high {
             assignment.add_partition_offset(topic, p.partition, Offset::Offset(start))?;
             end.insert(p.partition, p.high);
@@ -222,8 +159,8 @@ fn list(config: &KafkaConfig, consumer: &BaseConsumer) -> Result<()> {
     );
     for name in names {
         let positions = positions(consumer, &name)?;
-        let total: i64 = positions.iter().map(PartitionPosition::total).sum();
-        let pending: i64 = positions.iter().map(PartitionPosition::pending).sum();
+        let total: i64 = positions.iter().map(PartitionPosition::retained).sum();
+        let pending: i64 = positions.iter().map(PartitionPosition::lag).sum();
         println!("{name:<45} {total:>7} {pending:>8}");
     }
     Ok(())
@@ -360,8 +297,8 @@ fn skip(consumer: &BaseConsumer, topic: &str, up_to: Option<i64>) -> Result<()> 
     let mut skipped = 0;
     for p in positions(consumer, topic)? {
         let end = up_to.map_or(p.high, |limit| (limit + 1).min(p.high));
-        if end > p.pending_from {
-            skipped += end - p.pending_from;
+        if end > p.next() {
+            skipped += end - p.next();
             next_position.insert(p.partition, end);
         }
     }

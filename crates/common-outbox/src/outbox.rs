@@ -27,6 +27,20 @@ struct ProcessedEvent {
     processed_at: DateTime,
 }
 
+/// Backlog figures for dashboards and alerting.
+#[derive(Debug, Clone, Serialize)]
+pub struct OutboxStats {
+    /// Waiting to be published (including records backing off after a failed attempt).
+    pub pending: u64,
+    /// Claimed by a relay right now.
+    pub processing: u64,
+    /// Gave up after too many attempts; needs attention.
+    pub failed: u64,
+    pub sent_last_minute: u64,
+    /// Age of the oldest record not yet sent (pending or processing).
+    pub oldest_pending_secs: Option<i64>,
+}
+
 /// A service's outbox (and inbox) living in the service's own database.
 #[derive(Clone)]
 pub struct Outbox {
@@ -50,6 +64,29 @@ impl Outbox {
 
     pub(crate) fn records(&self) -> &Collection<OutboxRecord> {
         &self.outbox
+    }
+
+    /// Current backlog. Cheap: counts use the status index, and `sent_at` is indexed for TTL.
+    pub async fn stats(&self) -> OutboxResult<OutboxStats> {
+        let count = |status: &'static str| self.outbox.count_documents(doc! { "status": status });
+        let now = DateTime::now().timestamp_millis();
+        let oldest = self
+            .outbox
+            .find_one(doc! { "status": { "$in": ["pending", "processing"] } })
+            .sort(doc! { "created_at": 1 })
+            .await?;
+        Ok(OutboxStats {
+            pending: count("pending").await?,
+            processing: count("processing").await?,
+            failed: count("failed").await?,
+            sent_last_minute: self
+                .outbox
+                .count_documents(
+                    doc! { "sent_at": { "$gte": DateTime::from_millis(now - 60_000) } },
+                )
+                .await?,
+            oldest_pending_secs: oldest.map(|r| (now - r.created_at.timestamp_millis()) / 1000),
+        })
     }
 
     /// Create the indexes the relay relies on. Safe to call on every start-up.

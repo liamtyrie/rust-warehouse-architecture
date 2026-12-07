@@ -18,11 +18,18 @@ const { names } = useProductNames()
 
   <ErrorBanner v-if="summary.error.value" :error="summary.error.value" />
 
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
     <StatTile label="Receipts" :loading="summary.isPending.value" :value="fmt(summary.data.value?.receipts)" />
     <StatTile label="Units received" :loading="summary.isPending.value" :value="fmt(summary.data.value?.units)" />
     <StatTile label="Receipts (last hour)" :loading="summary.isPending.value" :value="fmt(summary.data.value?.last_hour_receipts)" />
     <StatTile label="Units (last hour)" :loading="summary.isPending.value" :value="fmt(summary.data.value?.last_hour_units)" />
+    <StatTile
+      label="Damaged units"
+      :loading="summary.isPending.value"
+      :value="fmt(summary.data.value?.damaged_units)"
+      hint="Sent to Problem Solve at the dock"
+      :alert="(summary.data.value?.damaged_units ?? 0) > 0"
+    />
   </div>
 
   <div class="grid gap-4 xl:grid-cols-2">
@@ -41,6 +48,7 @@ const { names } = useProductNames()
               <TableHead>SKU</TableHead>
               <TableHead>Product</TableHead>
               <TableHead class="text-right">Qty</TableHead>
+              <TableHead class="text-right">Damaged</TableHead>
               <TableHead class="text-right">Associate</TableHead>
             </TableRow>
           </TableHeader>
@@ -51,10 +59,16 @@ const { names } = useProductNames()
               <TableCell class="font-mono">{{ r.sku }}</TableCell>
               <TableCell class="max-w-40 truncate">{{ names.get(r.sku) ?? '–' }}</TableCell>
               <TableCell class="text-right font-mono tabular-nums">{{ fmt(r.quantity) }}</TableCell>
+              <TableCell
+                class="text-right font-mono tabular-nums"
+                :class="(r.damaged ?? 0) > 0 ? 'font-semibold text-red-600 dark:text-red-400' : 'text-muted-foreground'"
+              >
+                {{ fmt(r.damaged ?? 0) }}
+              </TableCell>
               <TableCell class="text-right font-mono">{{ r.received_by }}</TableCell>
             </TableRow>
             <TableRow v-if="receipts.data.value && !receipts.data.value.length">
-              <TableCell colspan="6" class="text-muted-foreground py-6 text-center">Nothing received yet.</TableCell>
+              <TableCell colspan="7" class="text-muted-foreground py-6 text-center">Nothing received yet.</TableCell>
             </TableRow>
           </TableBody>
         </Table>

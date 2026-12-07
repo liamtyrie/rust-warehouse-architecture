@@ -12,7 +12,7 @@ export interface Overview {
 export type ServiceState = "ready" | "not ready" | "starting" | "stopping" | "unreachable"
 
 export interface ServiceStatus {
-  name: string // "catalog-service" | "inbound-relay" | "stow-service" | "inventory-service"
+  name: string // "catalog-service" | "inbound-relay" | "stow-service" | "inventory-service" | "problem-solve-service"
   status: ServiceState
   /** Dependency checks from the service's /readyz (empty when unreachable). */
   checks: Record<string, { ok: boolean; detail: string; age_ms: number | null }>
@@ -36,7 +36,8 @@ export interface TopicStatus {
   messages: number
   /** Sum of end offsets: total ever written (until retention). */
   end_offset: number
-  producer: string // service name that publishes it
+  /** Service(s) that publish it; several are comma-separated ("inbound-relay, stow-service"). */
+  producer: string
   consumers: ConsumerLag[]
   dead_letters: { topic: string; total: number; pending: number }
   /** null if the topic is missing on the broker. */
@@ -111,6 +112,8 @@ export interface Movement {
 export interface ReceiptSummary {
   receipts: number
   units: number
+  /** Units found damaged at the dock and sent to Problem Solve. */
+  damaged_units: number
   last_hour_receipts: number
   last_hour_units: number
 }
@@ -121,6 +124,8 @@ export interface Receipt {
   shipment_id: number
   sku: number
   quantity: number
+  /** Units of this scan sent to Problem Solve as damaged (0 for older data). */
+  damaged: number
   received_by: number
   received_at: string
 }
@@ -139,4 +144,47 @@ export interface Product {
   temperature: "ambient" | "chilled" | "frozen" | string
   hazmat_class: string | null
   fragile: boolean
+}
+
+// ── Problem Solve ──────────────────────────────────────────────────────────────────────────
+
+export type ProblemReason = "damaged" | "no_space" | "no_compatible_location"
+export type ProblemSource = "receive" | "stow"
+export type Resolution = "restow" | "return_to_vendor" | "liquidate" | "donate" | "dispose"
+
+// GET /api/services/problem-solve-service/cases/summary
+export interface ProblemSummary {
+  open_cases: number
+  open_units: number
+  /** Open cases per reason (every reason present, 0 if none). */
+  open_by_reason: Record<ProblemReason, number>
+  /** Cases resolved in the last 24 h, per resolution (every resolution present). */
+  resolved_last_24h: Record<Resolution, number>
+  /** Age of the oldest open case; null when none are open. */
+  oldest_open_secs: number | null
+}
+
+// GET /api/services/problem-solve-service/cases?status=open|resolved&limit=50
+//   open: oldest first; resolved: most recently resolved first.
+export interface ProblemCase {
+  problem_id: string
+  status: "open" | "resolved"
+  source: ProblemSource
+  reason: ProblemReason
+  detail: string
+  receipt_id: string
+  sku: number
+  quantity: number
+  reported_at: string
+  resolution: Resolution | null
+  notes: string | null
+  resolved_at: string | null
+}
+
+// POST /api/services/problem-solve-service/cases/{problem_id}/resolve
+//   body: { resolution: Resolution, notes?: string }
+//   200 → ProblemCase (now resolved); 409 {error} if it was already resolved; 404 if unknown.
+export interface ResolveRequest {
+  resolution: Resolution
+  notes?: string
 }

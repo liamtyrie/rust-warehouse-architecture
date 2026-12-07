@@ -1,4 +1,5 @@
 import '@/style.css'
+import 'vue-sonner/style.css'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createApp } from 'vue'
 import App from '@/App.vue'

@@ -1,13 +1,16 @@
 import type { MaybeRefOrGetter } from 'vue'
-import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, toValue } from 'vue'
-import { getFromService, getJson } from '@/api/client'
+import { getFromService, getJson, postToService } from '@/api/client'
 import type {
   Movement,
   Overview,
+  ProblemCase,
+  ProblemSummary,
   ProductPage,
   Receipt,
   ReceiptSummary,
+  ResolveRequest,
   SkuStock,
   StockSummary,
   Storage,
@@ -92,4 +95,35 @@ export function useProductNames() {
     return map
   })
   return { names, query }
+}
+
+const PROBLEM_SOLVE = 'problem-solve-service'
+
+export function useProblemSummary() {
+  return useQuery({
+    queryKey: ['problem-solve', 'summary'],
+    queryFn: () => getFromService<ProblemSummary>(PROBLEM_SOLVE, 'cases/summary'),
+  })
+}
+
+/** Open cases come oldest first; resolved ones most recently resolved first. */
+export function useProblemCases(status: 'open' | 'resolved', limit = 50) {
+  return useQuery({
+    queryKey: ['problem-solve', 'cases', status, limit],
+    queryFn: () => getFromService<ProblemCase[]>(PROBLEM_SOLVE, 'cases', { status, limit }),
+  })
+}
+
+export function useResolveCase() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ problemId, request }: { problemId: string; request: ResolveRequest }) =>
+      postToService<ProblemCase>(
+        PROBLEM_SOLVE,
+        `cases/${encodeURIComponent(problemId)}/resolve`,
+        request,
+      ),
+    // Refresh cases and summary whether it worked or someone else got there first (409).
+    onSettled: () => client.invalidateQueries({ queryKey: ['problem-solve'] }),
+  })
 }

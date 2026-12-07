@@ -3,6 +3,7 @@ import {
   Boxes,
   ClipboardList,
   LayoutDashboard,
+  LifeBuoy,
   Moon,
   Network,
   PackageOpen,
@@ -14,6 +15,7 @@ import { RouterLink, RouterView, useRoute } from 'vue-router'
 import LastUpdated from '@/components/LastUpdated.vue'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
+import { Toaster } from '@/components/ui/sonner'
 import {
   Sidebar,
   SidebarContent,
@@ -36,6 +38,7 @@ const mode = useColorMode({ initialValue: 'dark' })
 const icons = {
   overview: LayoutDashboard,
   receiving: PackageOpen,
+  'problem-solve': LifeBuoy,
   storage: Warehouse,
   inventory: Boxes,
   catalog: ClipboardList,
@@ -94,4 +97,5 @@ const icons = {
       </main>
     </SidebarInset>
   </SidebarProvider>
+  <Toaster :theme="mode === 'dark' ? 'dark' : 'light'" rich-colors position="bottom-right" />
 </template>

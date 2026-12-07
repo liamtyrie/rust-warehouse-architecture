@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ArrowRight, CircleCheck, CircleX } from '@lucide/vue'
 import { computed } from 'vue'
+import { RouterLink } from 'vue-router'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatTile from '@/components/StatTile.vue'
@@ -9,13 +10,14 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { useOverview, useReceiptSummary, useStockSummary, useStorage } from '@/composables/queries'
+import { useOverview, useProblemSummary, useReceiptSummary, useStockSummary, useStorage } from '@/composables/queries'
 import { duration, fmt, fmt1, pct } from '@/lib/format'
 
 const overview = useOverview()
 const receipts = useReceiptSummary()
 const stock = useStockSummary()
 const storage = useStorage()
+const problems = useProblemSummary()
 
 const dlqPending = computed(() =>
   overview.data.value?.topics.reduce((sum, t) => sum + t.dead_letters.pending, 0),
@@ -31,7 +33,7 @@ const storageFill = computed(() => {
 
   <ErrorBanner v-if="overview.error.value" :error="overview.error.value" title="Overview unavailable" />
 
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
     <StatTile
       label="Units received"
       :loading="receipts.isPending.value"
@@ -58,6 +60,16 @@ const storageFill = computed(() => {
       :hint="dlqPending ? 'Inspect with warehouse-ops dlq' : 'Nothing parked'"
       :alert="(dlqPending ?? 0) > 0"
     />
+    <RouterLink to="/problem-solve" class="focus-visible:ring-ring rounded-xl focus-visible:ring-2 focus-visible:outline-none">
+      <StatTile
+        label="Problem Solve"
+        class="hover:bg-muted/50 h-full transition-colors"
+        :loading="problems.isPending.value && !problems.error.value"
+        :value="problems.error.value ? 'unavailable' : `${fmt(problems.data.value?.open_cases)} open`"
+        :hint="problems.data.value ? `${fmt(problems.data.value.open_units)} units waiting →` : 'View cases →'"
+        :alert="(problems.data.value?.open_cases ?? 0) > 0"
+      />
+    </RouterLink>
   </div>
 
   <!-- Services -->
@@ -120,7 +132,9 @@ const storageFill = computed(() => {
       <div class="space-y-2">
         <Card v-for="topic in overview.data.value.topics" :key="topic.name" class="py-3">
           <CardContent class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 text-sm">
-            <span class="text-muted-foreground w-32 shrink-0 font-mono text-xs">{{ topic.producer }}</span>
+            <div class="text-muted-foreground flex w-36 shrink-0 flex-col font-mono text-xs">
+              <span v-for="p in topic.producer.split(',')" :key="p">{{ p.trim() }}</span>
+            </div>
             <ArrowRight class="text-muted-foreground size-4 shrink-0" />
 
             <div class="min-w-56">

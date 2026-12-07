@@ -1,0 +1,119 @@
+//! Read-only HTTP API for dashboards: receiving activity at the dock.
+//!
+//! The receipts are written by the dock (here, `dock-simulator`) in the inbound database, which
+//! this service owns alongside the outbox it relays.
+
+use axum::extract::{Query, State};
+use axum::routing::get;
+use axum::{Json, Router};
+use common_outbox::{Outbox, OutboxStats};
+use common_runtime::api::{iso, seconds_ago, ApiResult, ListParams};
+use futures_util::TryStreamExt;
+use mongodb::bson::{doc, DateTime, Document};
+use mongodb::Database;
+use serde::{Deserialize, Serialize};
+
+pub fn routes(db: Database) -> Router {
+    Router::new()
+        .route("/api/outbox", get(outbox))
+        .route("/api/receipts/summary", get(summary))
+        .route("/api/receipts/recent", get(recent))
+        .with_state(db)
+}
+
+async fn outbox(State(db): State<Database>) -> ApiResult<OutboxStats> {
+    Ok(Json(Outbox::new(db).stats().await?))
+}
+
+#[derive(Serialize)]
+struct Summary {
+    receipts: i64,
+    units: i64,
+    last_hour_receipts: i64,
+    last_hour_units: i64,
+}
+
+async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
+    let totals = |since: Option<DateTime>| {
+        let db = db.clone();
+        async move {
+            let mut pipeline = Vec::new();
+            if let Some(since) = since {
+                pipeline.push(doc! { "$match": { "received_at": { "$gte": since } } });
+            }
+            pipeline.push(doc! { "$group": {
+                "_id": null,
+                "receipts": { "$sum": 1 },
+                "units": { "$sum": { "$toLong": "$quantity" } },
+            } });
+            let d = db
+                .collection::<Document>("receipts")
+                .aggregate(pipeline)
+                .await?
+                .try_next()
+                .await?
+                .unwrap_or_default();
+            Ok::<_, mongodb::error::Error>((
+                d.get_i32("receipts").map(i64::from).unwrap_or(0),
+                d.get_i64("units").unwrap_or(0),
+            ))
+        }
+    };
+    let (receipts, units) = totals(None).await?;
+    let (last_hour_receipts, last_hour_units) = totals(Some(seconds_ago(3600))).await?;
+    Ok(Json(Summary {
+        receipts,
+        units,
+        last_hour_receipts,
+        last_hour_units,
+    }))
+}
+
+/// A receipt as stored by the dock.
+#[derive(Deserialize)]
+struct StoredReceipt {
+    #[serde(rename = "_id")]
+    receipt_id: String,
+    shipment_id: u64,
+    sku: u64,
+    quantity: u32,
+    received_by: u64,
+    received_at: DateTime,
+}
+
+#[derive(Serialize)]
+struct ReceiptRow {
+    receipt_id: String,
+    shipment_id: u64,
+    sku: u64,
+    quantity: u32,
+    received_by: u64,
+    received_at: String,
+}
+
+async fn recent(
+    State(db): State<Database>,
+    Query(params): Query<ListParams>,
+) -> ApiResult<Vec<ReceiptRow>> {
+    let receipts: Vec<StoredReceipt> = db
+        .collection::<StoredReceipt>("receipts")
+        .find(doc! {})
+        .sort(doc! { "received_at": -1 })
+        .limit(params.limit(20))
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(
+        receipts
+            .into_iter()
+            .map(|r| ReceiptRow {
+                receipt_id: r.receipt_id,
+                shipment_id: r.shipment_id,
+                sku: r.sku,
+                quantity: r.quantity,
+                received_by: r.received_by,
+                received_at: iso(r.received_at),
+            })
+            .collect(),
+    ))
+}

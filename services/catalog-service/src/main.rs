@@ -11,6 +11,8 @@
 //! Environment: `CATALOG_CSV` (product file), `HEALTH_PORT` (default 8091), plus the usual
 //! `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`, `RUST_LOG`.
 
+mod api;
+
 use std::collections::HashMap;
 use std::process::ExitCode;
 
@@ -276,7 +278,12 @@ async fn run() -> Result<(), BoxError> {
     );
 
     let health = Health::new("catalog-service");
-    health.watch("mongodb", checks::INTERVAL, &shutdown, checks::mongo(db));
+    health.watch(
+        "mongodb",
+        checks::INTERVAL,
+        &shutdown,
+        checks::mongo(db.clone()),
+    );
     health.watch(
         "kafka",
         checks::INTERVAL,
@@ -290,7 +297,11 @@ async fn run() -> Result<(), BoxError> {
         vec![
             Component::new(
                 "health",
-                health.serve(port_from_env(HEALTH_PORT), shutdown.clone()),
+                health.serve_with(
+                    api::routes(db),
+                    port_from_env(HEALTH_PORT),
+                    shutdown.clone(),
+                ),
             ),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;

@@ -1,0 +1,170 @@
+//! Read-only HTTP API for dashboards: stock levels and recent movements.
+
+use axum::extract::{Query, State};
+use axum::routing::get;
+use axum::{Json, Router};
+use common_outbox::{Outbox, OutboxStats};
+use common_runtime::api::{iso, seconds_ago, ApiResult, ListParams};
+use futures_util::TryStreamExt;
+use mongodb::bson::{doc, Document};
+use mongodb::Database;
+use serde::Serialize;
+
+use crate::model::{LedgerEntry, SkuStock};
+
+pub fn routes(db: Database) -> Router {
+    Router::new()
+        .route("/api/outbox", get(outbox))
+        .route("/api/stock/summary", get(summary))
+        .route("/api/stock", get(stock))
+        .route("/api/movements/recent", get(movements))
+        .with_state(db)
+}
+
+async fn outbox(State(db): State<Database>) -> ApiResult<OutboxStats> {
+    Ok(Json(Outbox::new(db).stats().await?))
+}
+
+#[derive(Serialize)]
+struct Summary {
+    skus: u64,
+    units: i64,
+    bins_occupied: u64,
+    movements_last_minute: u64,
+}
+
+async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
+    let in_stock = doc! { "on_hand": { "$gt": 0 } };
+    let units = db
+        .collection::<Document>("sku_stock")
+        .aggregate([doc! { "$group": { "_id": null, "units": { "$sum": "$on_hand" } } }])
+        .await?
+        .try_next()
+        .await?
+        .and_then(|d| d.get_i64("units").ok())
+        .unwrap_or(0);
+    Ok(Json(Summary {
+        skus: db
+            .collection::<Document>("sku_stock")
+            .count_documents(in_stock.clone())
+            .await?,
+        units,
+        bins_occupied: db
+            .collection::<Document>("bin_stock")
+            .aggregate([
+                doc! { "$match": in_stock },
+                doc! { "$group": { "_id": "$bin_id" } },
+                doc! { "$count": "bins" },
+            ])
+            .await?
+            .try_next()
+            .await?
+            .and_then(|d| d.get_i32("bins").ok())
+            .unwrap_or(0) as u64,
+        movements_last_minute: db
+            .collection::<Document>("ledger")
+            .count_documents(doc! { "occurred_at": { "$gte": seconds_ago(60) } })
+            .await?,
+    }))
+}
+
+#[derive(Serialize)]
+struct StockRow {
+    sku: u64,
+    on_hand: i64,
+    reserved: i64,
+    bins: u64,
+    updated_at: String,
+}
+
+/// SKUs in stock, largest first. `q` filters by SKU prefix.
+async fn stock(
+    State(db): State<Database>,
+    Query(params): Query<ListParams>,
+) -> ApiResult<Vec<StockRow>> {
+    let mut filter = doc! { "on_hand": { "$gt": 0 } };
+    if let Some(q) = params
+        .query()
+        .filter(|q| q.chars().all(|c| c.is_ascii_digit()))
+    {
+        filter.insert(
+            "$expr",
+            doc! { "$regexMatch": { "input": { "$toString": "$_id" }, "regex": format!("^{q}") } },
+        );
+    }
+    let skus: Vec<SkuStock> = db
+        .collection::<SkuStock>("sku_stock")
+        .find(filter)
+        .sort(doc! { "on_hand": -1 })
+        .limit(params.limit(50))
+        .await?
+        .try_collect()
+        .await?;
+
+    // How many bins hold each of these SKUs.
+    let ids: Vec<i64> = skus.iter().map(|s| s.sku as i64).collect();
+    let mut bins = std::collections::HashMap::new();
+    let mut cursor = db
+        .collection::<Document>("bin_stock")
+        .aggregate([
+            doc! { "$match": { "sku": { "$in": ids }, "on_hand": { "$gt": 0 } } },
+            doc! { "$group": { "_id": "$sku", "bins": { "$sum": 1 } } },
+        ])
+        .await?;
+    while let Some(d) = cursor.try_next().await? {
+        if let (Ok(sku), Ok(n)) = (d.get_i64("_id"), d.get_i32("bins")) {
+            bins.insert(sku as u64, n as u64);
+        }
+    }
+
+    Ok(Json(
+        skus.into_iter()
+            .map(|s| StockRow {
+                bins: bins.get(&s.sku).copied().unwrap_or(0),
+                sku: s.sku,
+                on_hand: s.on_hand,
+                reserved: s.reserved,
+                updated_at: iso(s.updated_at),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize)]
+struct MovementRow {
+    movement_id: String,
+    sku: u64,
+    bin_id: String,
+    delta: i64,
+    reason: common_events::inventory::MovementReason,
+    sku_on_hand_after: i64,
+    occurred_at: String,
+}
+
+async fn movements(
+    State(db): State<Database>,
+    Query(params): Query<ListParams>,
+) -> ApiResult<Vec<MovementRow>> {
+    let entries: Vec<LedgerEntry> = db
+        .collection::<LedgerEntry>("ledger")
+        .find(doc! {})
+        .sort(doc! { "occurred_at": -1 })
+        .limit(params.limit(20))
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(
+        entries
+            .into_iter()
+            .map(|e| MovementRow {
+                movement_id: e.movement_id,
+                sku: e.sku,
+                bin_id: e.bin_id,
+                delta: e.delta,
+                reason: e.reason,
+                sku_on_hand_after: e.sku_on_hand_after,
+                occurred_at: iso(e.occurred_at),
+            })
+            .collect(),
+    ))
+}

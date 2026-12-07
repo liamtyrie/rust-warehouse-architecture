@@ -4,8 +4,10 @@
 //! if Kafka or the relay is down. Running several copies is safe: records are claimed with a
 //! lease, so each is published by one relay at a time.
 //!
-//! Subcommands: `setup` (outbox indexes, topics; run once as a Job) and `run` (the default).
+//! Subcommands: `setup` (outbox and receipt indexes, topics; run once as a Job) and `run` (the default).
 //! Environment: `HEALTH_PORT` (default 8092), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
+
+mod api;
 
 use std::process::ExitCode;
 
@@ -56,8 +58,15 @@ fn produces() -> Vec<TopicSpec> {
 }
 
 async fn setup() -> Result<(), BoxError> {
-    Outbox::new(common_outbox::connect(DB_NAME).await?)
-        .ensure_indexes()
+    let db = common_outbox::connect(DB_NAME).await?;
+    Outbox::new(db.clone()).ensure_indexes().await?;
+    // Recent receipts, for the dashboard.
+    db.collection::<mongodb::bson::Document>("receipts")
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(mongodb::bson::doc! { "received_at": -1 })
+                .build(),
+        )
         .await?;
     TopicAdmin::new(&KafkaConfig::from_env())?
         .ensure_topics(&produces())
@@ -77,7 +86,12 @@ async fn run() -> Result<(), BoxError> {
     );
 
     let health = Health::new("inbound-relay");
-    health.watch("mongodb", checks::INTERVAL, &shutdown, checks::mongo(db));
+    health.watch(
+        "mongodb",
+        checks::INTERVAL,
+        &shutdown,
+        checks::mongo(db.clone()),
+    );
     health.watch(
         "kafka",
         checks::INTERVAL,
@@ -91,7 +105,11 @@ async fn run() -> Result<(), BoxError> {
         vec![
             Component::new(
                 "health",
-                health.serve(port_from_env(HEALTH_PORT), shutdown.clone()),
+                health.serve_with(
+                    api::routes(db),
+                    port_from_env(HEALTH_PORT),
+                    shutdown.clone(),
+                ),
             ),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;

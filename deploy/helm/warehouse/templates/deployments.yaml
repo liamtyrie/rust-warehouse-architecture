@@ -9,7 +9,11 @@ metadata:
     app.kubernetes.io/name: {{ $name }}
     app.kubernetes.io/component: service
 spec:
+  {{- if not (dig "autoscaling" "enabled" false $svc) }}
   replicas: {{ $svc.replicas }}
+  {{- else }}
+  # Replicas are managed by the KEDA ScaledObject; setting them here would fight it on upgrade.
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ $.Release.Name }}

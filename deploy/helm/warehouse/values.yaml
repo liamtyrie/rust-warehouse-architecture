@@ -6,7 +6,9 @@ image:
   pullPolicy: IfNotPresent
 
 kafka:
-  brokers: ""        # required, e.g. my-cluster-kafka-bootstrap:9092
+  # Required. Include the namespace (e.g. my-kafka-bootstrap.kafka.svc:9092): KEDA connects
+  # from its own namespace to read consumer lag, so a short service name won't resolve.
+  brokers: ""
   # Replication factor for topics the setup Jobs create. Use 3 with 3+ brokers.
   replicationFactor: 3
 
@@ -44,12 +46,34 @@ services:
     replicas: 2
     healthPort: 8092
   stow-service:
-    # Up to 6 replicas share the work (one per partition of inbound.items-received).
-    replicas: 3
+    replicas: 3          # ignored when autoscaling is enabled
     healthPort: 8093
+    autoscaling:
+      enabled: true
+      topic: inbound.items-received
+      consumerGroup: stow-service
+      minReplicas: 1     # never 0: the pod also runs the outbox relay and catalog consumer
+      maxReplicas: 6     # one per partition; more would sit idle
+      lagThreshold: 100  # target unprocessed messages per replica
   inventory-service:
     replicas: 3
     healthPort: 8094
+    autoscaling:
+      enabled: true
+      topic: stow.item-stowed
+      consumerGroup: inventory-service
+      minReplicas: 1
+      maxReplicas: 6
+      lagThreshold: 100
+
+# KEDA settings shared by every autoscaled service (needs KEDA installed in the cluster).
+# Scaling is driven by consumer lag: replicas = ceil(lag / lagThreshold), between min and max.
+# KEDA feeds lag to the cluster's HPA, which re-evaluates every 15 s.
+autoscaling:
+  # Scale down gently: wait for lag to stay low, then remove one pod at a time. Each removal is
+  # a graceful shutdown plus a consumer-group rebalance, so there's no point rushing it.
+  scaleDownStabilizationSeconds: 300
+  scaleDownPodsPerMinute: 1
 
 resources:
   requests: { cpu: 100m, memory: 64Mi }
@@ -62,6 +86,8 @@ terminationGracePeriodSeconds: 30
 dockSimulator:
   enabled: false
   scanDelayMs: 50
+  shifts: 1      # ~100 scans per shift
+  docks: 1       # dock doors scanning in parallel (pods)
 
 podSecurityContext:
   runAsNonRoot: true

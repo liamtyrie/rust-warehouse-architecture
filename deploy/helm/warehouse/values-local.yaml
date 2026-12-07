@@ -6,7 +6,7 @@ image:
   pullPolicy: Never
 
 kafka:
-  brokers: warehouse-kafka-bootstrap:9092
+  brokers: warehouse-kafka-bootstrap.warehouse.svc:9092
   replicationFactor: 1
 
 mongodb:
@@ -23,9 +23,18 @@ services:
   stow-service:
     replicas: 2
     healthPort: 8093
+    autoscaling:
+      lagThreshold: 20
   inventory-service:
     replicas: 1
     healthPort: 8094
+    autoscaling:
+      lagThreshold: 20
+
+# React quickly so scaling is visible during a simulated shift.
+autoscaling:
+  scaleDownStabilizationSeconds: 30
+  scaleDownPodsPerMinute: 2
 
 resources:
   requests: { cpu: 20m, memory: 32Mi }

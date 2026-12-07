@@ -4,7 +4,7 @@
 #
 #   deploy/kind/up.sh                 # everything
 #   SKIP_BUILD=1 deploy/kind/up.sh    # reuse the last image (e.g. after editing values only)
-#   CONTAINER_CLI=podman deploy/kind/up.sh   # build the image with podman instead of docker
+#   CONTAINER_CLI=podman deploy/kind/up.sh   # use podman for the image and the kind node
 #
 # Needs: docker (or podman), kind, helm, kubectl. Nothing is pushed to a registry: the image is loaded
 # straight into the kind node.
@@ -15,6 +15,13 @@ CLUSTER=warehouse
 NS=warehouse
 STRIMZI_VERSION=1.3.1
 MONGODB_OPERATOR_VERSION=1.17.0
+KEDA_VERSION=2.21.1
+
+CLI="${CONTAINER_CLI:-docker}"
+# kind's own switch for its node runtime; follow CONTAINER_CLI unless set explicitly.
+if [[ "$CLI" == podman ]]; then
+  export KIND_EXPERIMENTAL_PROVIDER="${KIND_EXPERIMENTAL_PROVIDER:-podman}"
+fi
 
 step() { printf '\n==> %s\n' "$*"; }
 
@@ -25,17 +32,27 @@ fi
 kubectl config use-context "kind-$CLUSTER" >/dev/null
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
-step "Operators: Strimzi (Kafka) and MongoDB"
+# CPU requests below are kept small so everything fits on a laptop-sized kind node; they're
+# reservations for scheduling, not limits.
+step "Operators: Strimzi (Kafka), MongoDB, KEDA (autoscaling)"
 helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator \
   --version "$STRIMZI_VERSION" --namespace strimzi --create-namespace \
   --set "watchNamespaces={$NS}" \
-  --set resources.requests.cpu=100m --set resources.requests.memory=256Mi \
+  --set resources.requests.cpu=50m --set resources.requests.memory=256Mi \
   --wait
 helm repo add mongodb https://mongodb.github.io/helm-charts --force-update >/dev/null
 helm upgrade --install mongodb-operator mongodb/mongodb-kubernetes \
   --version "$MONGODB_OPERATOR_VERSION" --namespace "$NS" \
   --set "operator.watchedResources={mongodbcommunity}" \
-  --set operator.resources.requests.cpu=100m --set operator.resources.requests.memory=128Mi \
+  --set operator.resources.requests.cpu=50m --set operator.resources.requests.memory=128Mi \
+  --wait
+
+helm repo add kedacore https://kedacore.github.io/charts --force-update >/dev/null
+helm upgrade --install keda kedacore/keda \
+  --version "$KEDA_VERSION" --namespace keda --create-namespace \
+  --set resources.operator.requests.cpu=20m \
+  --set resources.metricServer.requests.cpu=20m \
+  --set resources.webhooks.requests.cpu=20m \
   --wait
 
 step "Kafka and MongoDB"
@@ -58,7 +75,6 @@ if [[ -n "${SKIP_BUILD:-}" ]]; then
   step "Reusing image warehouse:$TAG"
 else
   step "Image warehouse:$TAG"
-  CLI="${CONTAINER_CLI:-docker}"
   "$CLI" build -t "localhost/warehouse:$TAG" "$ROOT"
   # Load via an archive, so the image can be built by a different engine than the one running
   # the kind node.

@@ -30,6 +30,9 @@ services:
     healthPort: 8094
     autoscaling:
       lagThreshold: 20
+  problem-solve-service:
+    replicas: 1
+    healthPort: 8095
 
 # React quickly so scaling is visible during a simulated shift.
 autoscaling:

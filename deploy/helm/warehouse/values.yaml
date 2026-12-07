@@ -65,6 +65,9 @@ services:
       minReplicas: 1
       maxReplicas: 6
       lagThreshold: 100
+  problem-solve-service:
+    replicas: 1
+    healthPort: 8095
 
 # Dashboard backend, which also serves the dashboard. Reach it with
 #   kubectl -n warehouse port-forward svc/warehouse-api 8090  →  http://localhost:8090
@@ -94,6 +97,7 @@ dockSimulator:
   enabled: false
   scanDelayMs: 50
   shifts: 1      # ~100 scans per shift
+  damageRate: 0.02  # share of scans with units damaged on arrival (→ Problem Solve)
   docks: 1       # dock doors scanning in parallel (pods)
 
 podSecurityContext:

@@ -4,6 +4,14 @@
 #
 #   docker build -t warehouse:dev .   (or podman build)
 
+# The dashboard (client/), served by warehouse-api.
+FROM docker.io/oven/bun:1 AS ui
+WORKDIR /ui
+COPY client/package.json client/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY client/ ./
+RUN bun run build
+
 FROM rust:1.100-trixie AS build
 # librdkafka is compiled from source (cmake-build) with SSL and SASL support.
 RUN apt-get update \
@@ -17,11 +25,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked \
         -p catalog-service -p inbound-relay -p stow-service -p inventory-service \
-        -p dock-simulator -p warehouse-ops \
+        -p warehouse-api -p dock-simulator -p warehouse-ops \
     && mkdir /out \
     && cp target/release/catalog-service target/release/inbound-relay \
           target/release/stow-service target/release/inventory-service \
-          target/release/dock-simulator target/release/warehouse-ops /out/
+          target/release/warehouse-api target/release/dock-simulator \
+          target/release/warehouse-ops /out/
 
 FROM debian:trixie-slim
 RUN apt-get update \
@@ -29,6 +38,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home warehouse
 COPY --from=build /out/ /usr/local/bin/
+COPY --from=ui /ui/dist/ /usr/share/warehouse/dashboard/
 # Defaults baked in; Kubernetes mounts its own versions over these from ConfigMaps.
 COPY config/warehouse.toml /etc/warehouse/warehouse.toml
 COPY seed/ /etc/warehouse/seed/

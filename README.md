@@ -48,6 +48,7 @@ services/                  long-running processes
   inbound-relay/           publishes the inbound outbox (ItemsReceived) to Kafka
   stow-service/            ItemsReceived → random stow into a bin that fits → ItemStowed
   inventory-service/       stock movements → balances + append-only ledger → StockLevelChanged
+  warehouse-api/           read-only backend for the dashboard; also serves it
 tools/
   dock-simulator/          simulates associates scanning deliveries → receipts + ItemsReceived
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
@@ -57,7 +58,7 @@ deploy/compose/            local MongoDB replica set, Kafka, Schema Registry, Ka
 deploy/kind/               local Kubernetes: kind cluster, Kafka (Strimzi), MongoDB (operator), KEDA, up.sh
 deploy/helm/warehouse/     Helm chart for the services, setup Jobs and dock simulator
 Dockerfile                 one image containing every service and tool
-client/                    web UI (Next.js)
+client/                    dashboard (Vue 3, Vite, shadcn-vue)
 docs/                      diagrams
 ```
 
@@ -119,6 +120,22 @@ SCAN_DELAY_MS=0 cargo run -p dock-simulator
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
 ```
 
+### Dashboard
+
+```sh
+cargo run -p warehouse-api              # http://localhost:8090 (API)
+cd client && bun install && bun run dev # http://localhost:5173 (proxies /api to :8090)
+```
+
+The dashboard shows service health and outbox backlogs, the event pipeline (consumer lag and dead letters per topic), how full each floor and zone is, stock by SKU with recent movements, receiving activity, and the catalog. It refreshes every 3 seconds.
+
+It reads everything through `warehouse-api`, which never writes anything:
+
+- `GET /api/overview` combines every service's `/readyz` and outbox backlog with Kafka topic, consumer-lag and dead-letter positions.
+- `GET /api/services/{service}/{path}` passes through to that service's own read-only `/api/{path}`. Each service serves these on its health port, alongside `/healthz` and `/readyz`, so each service still owns its data.
+
+`bun run build` and `STATIC_DIR=client/dist cargo run -p warehouse-api` serve the built dashboard from `warehouse-api` itself, the same way the container image does.
+
 ### Running in a container platform
 
 Everything runs locally, but the services follow the conventions Kubernetes (or any orchestrator) expects, so moving them is a deployment change rather than a code change:
@@ -149,6 +166,7 @@ helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
 kubectl -n warehouse get hpa -w
 kubectl -n warehouse logs job/dock-simulator-<revision> -f
 
+kubectl --context kind-warehouse -n warehouse port-forward svc/warehouse-api 8090   # dashboard: http://localhost:8090
 kubectl -n warehouse exec deploy/stow-service -- warehouse-ops dlq list
 kind delete cluster --name warehouse  # tear down
 ```

@@ -1,0 +1,20 @@
+{{- /* A ClusterIP Service per service, for its HTTP port (health + read-only /api). */ -}}
+{{- range $name, $svc := .Values.services }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "warehouse.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/component: service
+  ports:
+    - name: http
+      port: {{ $svc.healthPort }}
+      targetPort: health
+{{- end }}

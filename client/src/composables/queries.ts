@@ -1,0 +1,95 @@
+import type { MaybeRefOrGetter } from 'vue'
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { computed, toValue } from 'vue'
+import { getFromService, getJson } from '@/api/client'
+import type {
+  Movement,
+  Overview,
+  ProductPage,
+  Receipt,
+  ReceiptSummary,
+  SkuStock,
+  StockSummary,
+  Storage,
+  StowedItem,
+} from '@/api/types'
+
+// Polling (every 3 s) is configured once, in main.ts.
+
+export function useOverview() {
+  return useQuery({ queryKey: ['overview'], queryFn: () => getJson<Overview>('/overview') })
+}
+
+export function useStorage() {
+  return useQuery({
+    queryKey: ['stow', 'storage'],
+    queryFn: () => getFromService<Storage>('stow-service', 'storage'),
+  })
+}
+
+export function useRecentStows(limit = 20) {
+  return useQuery({
+    queryKey: ['stow', 'recent', limit],
+    queryFn: () => getFromService<StowedItem[]>('stow-service', 'stowed/recent', { limit }),
+  })
+}
+
+export function useStockSummary() {
+  return useQuery({
+    queryKey: ['inventory', 'summary'],
+    queryFn: () => getFromService<StockSummary>('inventory-service', 'stock/summary'),
+  })
+}
+
+export function useStock(q: MaybeRefOrGetter<string>, limit = 50) {
+  return useQuery({
+    queryKey: computed(() => ['inventory', 'stock', toValue(q), limit]),
+    queryFn: () => getFromService<SkuStock[]>('inventory-service', 'stock', { q: toValue(q), limit }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+export function useMovements(limit = 20) {
+  return useQuery({
+    queryKey: ['inventory', 'movements', limit],
+    queryFn: () => getFromService<Movement[]>('inventory-service', 'movements/recent', { limit }),
+  })
+}
+
+export function useReceiptSummary() {
+  return useQuery({
+    queryKey: ['inbound', 'summary'],
+    queryFn: () => getFromService<ReceiptSummary>('inbound-relay', 'receipts/summary'),
+  })
+}
+
+export function useRecentReceipts(limit = 20) {
+  return useQuery({
+    queryKey: ['inbound', 'recent', limit],
+    queryFn: () => getFromService<Receipt[]>('inbound-relay', 'receipts/recent', { limit }),
+  })
+}
+
+export function useProducts(q: MaybeRefOrGetter<string>, limit = 50) {
+  return useQuery({
+    queryKey: computed(() => ['catalog', 'products', toValue(q), limit]),
+    queryFn: () => getFromService<ProductPage>('catalog-service', 'products', { q: toValue(q), limit }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** SKU → product name, for labelling other services' data. Product details rarely change. */
+export function useProductNames() {
+  const query = useQuery({
+    queryKey: ['catalog', 'names'],
+    queryFn: () => getFromService<ProductPage>('catalog-service', 'products', { limit: 500 }),
+    refetchInterval: 60_000,
+    staleTime: 60_000,
+  })
+  const names = computed(() => {
+    const map = new Map<number, string>()
+    for (const p of query.data.value?.items ?? []) map.set(p.sku, p.name)
+    return map
+  })
+  return { names, query }
+}

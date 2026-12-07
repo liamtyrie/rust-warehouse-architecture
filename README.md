@@ -54,6 +54,9 @@ tools/
 config/warehouse.toml      the site layout (one file per warehouse)
 seed/                      products.csv (catalog feed), inbound-stock.csv (delivery manifest)
 deploy/compose/            local MongoDB replica set, Kafka, Schema Registry, Kafka UI, Zipkin
+deploy/kind/               local Kubernetes: kind cluster, Kafka (Strimzi), MongoDB (operator), up.sh
+deploy/helm/warehouse/     Helm chart for the services, setup Jobs and dock simulator
+Dockerfile                 one image containing every service and tool
 client/                    web UI (Next.js)
 docs/                      diagrams
 ```
@@ -133,6 +136,27 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
 
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
 - **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.
+
+### Running on Kubernetes (kind)
+
+```sh
+deploy/kind/up.sh                     # cluster, operators, Kafka, MongoDB, image, chart
+kubectl -n warehouse get pods
+
+# Simulate a shift at the dock
+helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values --set dockSimulator.enabled=true
+kubectl -n warehouse logs job/dock-simulator-<revision> -f
+
+kubectl -n warehouse exec deploy/stow-service -- warehouse-ops dlq list
+kind delete cluster --name warehouse  # tear down
+```
+
+`up.sh` builds the image and loads it straight into the kind node; nothing is pushed to a registry. Re-running it rebuilds the image and rolls out the services. To build with Podman instead of Docker, run `CONTAINER_CLI=podman deploy/kind/up.sh`. The image is loaded from an archive, so it doesn't have to be built by the engine that runs kind.
+
+- **Kafka** runs on [Strimzi](https://strimzi.io) (plain Apache Kafka in KRaft mode, no Confluent components): one node locally, defined in [`deploy/kind/kafka.yaml`](deploy/kind/kafka.yaml).
+- **MongoDB** runs on the MongoDB Controllers for Kubernetes operator: a one-member replica set locally (the services need a replica set for transactions and change streams). The password is generated into a Secret on first run, and the operator writes the connection string to the `warehouse-mongodb-uri` Secret, which the chart passes to the services as `MONGODB_URI`.
+- **The chart** runs each service's `setup` and then `catalog-service import` as Jobs before every install and upgrade (Helm hooks), and only then rolls out the Deployments. A failed Job fails the release. The Deployments use the liveness and readiness endpoints and roll out one new pod at a time, waiting for it to be ready before stopping an old one. Containers run as a non-root user with a read-only root filesystem. `values.yaml` holds the defaults for a production-sized cluster (3 stow replicas, replication factor 3); [`values-local.yaml`](deploy/helm/warehouse/values-local.yaml) scales them down for kind.
+- **Site configuration** is passed in with `--set-file site.config=<warehouse.toml>` (and `catalog.productsCsv`); without it, the copies built into the image are used.
 
 ### Configuring a site
 

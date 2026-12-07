@@ -1,0 +1,6 @@
+apiVersion: v2
+name: warehouse
+description: Event-driven warehouse services (catalog, inbound relay, stow, inventory)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

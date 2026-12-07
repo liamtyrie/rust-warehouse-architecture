@@ -1,0 +1,43 @@
+# MongoDB for the local cluster, run by the MongoDB Controllers for Kubernetes operator.
+# The services need a replica set (transactions and change streams). One member keeps it light
+# locally; use 3 members anywhere that matters.
+#
+# The password comes from the `warehouse-mongodb-password` Secret, created by up.sh (never
+# committed). The operator writes the full connection string to the `warehouse-mongodb-uri`
+# Secret, which the chart passes to the services as MONGODB_URI.
+apiVersion: mongodbcommunity.mongodb.com/v1
+kind: MongoDBCommunity
+metadata:
+  name: warehouse-mongodb
+  namespace: warehouse
+spec:
+  members: 1
+  type: ReplicaSet
+  version: "8.0.12"
+  security:
+    authentication:
+      modes: ["SCRAM"]
+  users:
+    - name: warehouse
+      db: admin
+      passwordSecretRef:
+        name: warehouse-mongodb-password
+      connectionStringSecretName: warehouse-mongodb-uri
+      roles:
+        # One database per service; readWriteAnyDatabase lets a new service create its own.
+        - { name: readWriteAnyDatabase, db: admin }
+        - { name: clusterMonitor, db: admin }
+      scramCredentialsSecretName: warehouse-mongodb-scram
+  statefulSet:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: mongod
+              resources:
+                requests: { cpu: 200m, memory: 512Mi }
+                limits: { memory: 1Gi }
+            - name: mongodb-agent
+              resources:
+                requests: { cpu: 50m, memory: 128Mi }
+                limits: { memory: 256Mi }

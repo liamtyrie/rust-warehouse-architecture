@@ -1,0 +1,47 @@
+# Kafka for the local cluster, run by the Strimzi operator (plain Apache Kafka, KRaft mode).
+# One node acting as both controller and broker keeps it small enough for a laptop; in a real
+# environment use separate controller and broker pools with 3+ brokers, and set
+# kafka.replicationFactor: 3 in the chart's values.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: dual-role
+  namespace: warehouse
+  labels:
+    strimzi.io/cluster: warehouse
+spec:
+  replicas: 1
+  roles: [controller, broker]
+  storage:
+    type: persistent-claim
+    size: 5Gi
+    deleteClaim: true
+  resources:
+    requests: { cpu: 200m, memory: 768Mi }
+    limits: { memory: 1Gi }
+  jvmOptions:
+    -Xms: 512m
+    -Xmx: 512m
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: warehouse
+  namespace: warehouse
+spec:
+  kafka:
+    listeners:
+      - name: plain
+        port: 9092
+        type: internal
+        tls: false
+    config:
+      # Topics are declared in code and created by the services' setup Jobs; a mistyped topic
+      # name should fail, not silently create a new topic.
+      auto.create.topics.enable: false
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+      group.initial.rebalance.delay.ms: 0

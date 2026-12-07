@@ -1,0 +1,63 @@
+{{- range $name, $svc := .Values.services }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "warehouse.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/component: service
+spec:
+  replicas: {{ $svc.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/name: {{ $name }}
+      app.kubernetes.io/component: service
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Start the new pod and wait for it to be ready before stopping an old one.
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/component: service
+    spec:
+      terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "warehouse.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: [{{ $name | quote }}, "run"]
+          env:
+            {{- include "warehouse.env" $ | nindent 12 }}
+            - name: HEALTH_PORT
+              value: {{ $svc.healthPort | quote }}
+          ports:
+            - name: health
+              containerPort: {{ $svc.healthPort }}
+          # Liveness only asks "is the process responding"; it never depends on MongoDB or
+          # Kafka, so an outage of either doesn't restart every pod at once.
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 10
+            failureThreshold: 3
+          # Readiness includes the dependency checks. These services take no HTTP traffic, so
+          # this mainly gates rollouts: a new pod must reach MongoDB and Kafka (and find its
+          # topics) before an old one is stopped.
+          readinessProbe:
+            httpGet: { path: /readyz, port: health }
+            periodSeconds: 5
+            failureThreshold: 2
+          securityContext:
+            {{- toYaml $.Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.resources | nindent 12 }}
+{{- end }}

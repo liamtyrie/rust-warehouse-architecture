@@ -1,0 +1,58 @@
+{{- /*
+Start-up work, run once per install/upgrade instead of in every replica:
+  weight 0: `<service> setup` for each service (indexes, topics, stow's layout sync). Independent.
+  weight 5: `catalog-service import` (needs the catalog's indexes and topic).
+Helm waits for each Job to complete before moving on, and a failed Job fails the release, so the
+services never start against a half-prepared database.
+*/ -}}
+{{- if .Values.setupJobs.enabled }}
+{{- range $name, $svc := .Values.services }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-setup
+  labels:
+    {{- include "warehouse.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/component: setup
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # Keep the finished Job (and its logs) until the next deploy replaces it.
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ $.Values.setupJobs.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/component: setup
+    spec:
+      {{- include "warehouse.jobPod" (dict "ctx" $ "name" "setup" "command" (list $name "setup")) | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- if .Values.catalog.importOnDeploy }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: catalog-service-import
+  labels:
+    {{- include "warehouse.labels" . | nindent 4 }}
+    app.kubernetes.io/name: catalog-service
+    app.kubernetes.io/component: import
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.setupJobs.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: catalog-service
+        app.kubernetes.io/component: import
+    spec:
+      {{- include "warehouse.jobPod" (dict "ctx" . "name" "import" "command" (list "catalog-service" "import")) | nindent 6 }}
+{{- end }}

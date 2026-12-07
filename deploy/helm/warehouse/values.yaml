@@ -1,0 +1,74 @@
+# Defaults are for a production-shaped cluster; values-local.yaml scales them down for kind.
+
+image:
+  repository: warehouse
+  tag: ""            # required: the image to run
+  pullPolicy: IfNotPresent
+
+kafka:
+  brokers: ""        # required, e.g. my-cluster-kafka-bootstrap:9092
+  # Replication factor for topics the setup Jobs create. Use 3 with 3+ brokers.
+  replicationFactor: 3
+
+mongodb:
+  # Secret holding the connection string (MONGODB_URI). The MongoDB operator creates one per user.
+  uriSecret:
+    name: ""         # required
+    key: connectionString.standard
+
+logging:
+  format: json       # json | text
+  level: info        # RUST_LOG
+
+# Site layout (contents of a warehouse.toml) and product feed (a products CSV). When empty, the
+# copies baked into the image are used. Pass a site's own files with:
+#   --set-file site.config=config/warehouse.toml --set-file catalog.productsCsv=seed/products.csv
+site:
+  config: ""
+catalog:
+  productsCsv: ""
+  # Run `catalog-service import` on every install/upgrade.
+  importOnDeploy: true
+
+# Run `<service> setup` (indexes, topics, layout sync) as Jobs before each install/upgrade.
+setupJobs:
+  enabled: true
+  backoffLimit: 4
+
+# Long-running services. `binary` is the executable in the image; each runs `<binary> run`.
+services:
+  catalog-service:
+    replicas: 1
+    healthPort: 8091
+  inbound-relay:
+    replicas: 2
+    healthPort: 8092
+  stow-service:
+    # Up to 6 replicas share the work (one per partition of inbound.items-received).
+    replicas: 3
+    healthPort: 8093
+  inventory-service:
+    replicas: 3
+    healthPort: 8094
+
+resources:
+  requests: { cpu: 100m, memory: 64Mi }
+  limits: { memory: 256Mi }
+
+# Time allowed to finish the message in hand, commit and leave the consumer group after SIGTERM.
+terminationGracePeriodSeconds: 30
+
+# A one-off simulated shift at the dock (receipts + ItemsReceived). Enable to generate traffic.
+dockSimulator:
+  enabled: false
+  scanDelayMs: 50
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile: { type: RuntimeDefault }
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: [ALL] }

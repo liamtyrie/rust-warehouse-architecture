@@ -1,0 +1,32 @@
+# kind cluster from deploy/kind (one Kafka broker, one-member MongoDB replica set).
+
+image:
+  # up.sh builds localhost/warehouse:<tag> and loads it into the kind node.
+  repository: localhost/warehouse
+  pullPolicy: Never
+
+kafka:
+  brokers: warehouse-kafka-bootstrap:9092
+  replicationFactor: 1
+
+mongodb:
+  uriSecret:
+    name: warehouse-mongodb-uri
+
+services:
+  catalog-service:
+    replicas: 1
+    healthPort: 8091
+  inbound-relay:
+    replicas: 1
+    healthPort: 8092
+  stow-service:
+    replicas: 2
+    healthPort: 8093
+  inventory-service:
+    replicas: 1
+    healthPort: 8094
+
+resources:
+  requests: { cpu: 20m, memory: 32Mi }
+  limits: { memory: 256Mi }

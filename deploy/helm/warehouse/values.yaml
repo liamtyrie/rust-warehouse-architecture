@@ -66,6 +66,13 @@ services:
       maxReplicas: 6
       lagThreshold: 100
 
+# Dashboard backend, which also serves the dashboard. Reach it with
+#   kubectl -n warehouse port-forward svc/warehouse-api 8090  →  http://localhost:8090
+api:
+  enabled: true
+  replicas: 1
+  port: 8090
+
 # KEDA settings shared by every autoscaled service (needs KEDA installed in the cluster).
 # Scaling is driven by consumer lag: replicas = ceil(lag / lagThreshold), between min and max.
 # KEDA feeds lag to the cluster's HPA, which re-evaluates every 15 s.

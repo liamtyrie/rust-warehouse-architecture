@@ -1,4 +1,10 @@
 Warehouse services deployed to namespace {{ .Release.Namespace }} (image {{ include "warehouse.image" . }}).
+{{- if .Values.api.enabled }}
+
+Dashboard:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/warehouse-api {{ .Values.api.port }}
+  open http://localhost:{{ .Values.api.port }}
+{{- end }}
 
   kubectl -n {{ .Release.Namespace }} get pods
   kubectl -n {{ .Release.Namespace }} logs deploy/stow-service -f

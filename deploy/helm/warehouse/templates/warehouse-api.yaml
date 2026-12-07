@@ -1,0 +1,73 @@
+{{- if .Values.api.enabled }}
+# Dashboard backend + the built dashboard itself. Read-only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: warehouse-api
+  labels:
+    {{- include "warehouse.labels" . | nindent 4 }}
+    app.kubernetes.io/name: warehouse-api
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/name: warehouse-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/name: warehouse-api
+        app.kubernetes.io/component: api
+    spec:
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: warehouse-api
+          image: {{ include "warehouse.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["warehouse-api"]
+          env:
+            - name: HEALTH_PORT
+              value: {{ .Values.api.port | quote }}
+            - name: KAFKA_BROKERS
+              value: {{ .Values.kafka.brokers | quote }}
+            - name: STATIC_DIR
+              value: /usr/share/warehouse/dashboard
+            - name: LOG_FORMAT
+              value: {{ .Values.logging.format | quote }}
+            - name: RUST_LOG
+              value: {{ .Values.logging.level | quote }}
+            - name: SERVICES
+              value: {{ $first := true }}{{ range $name, $svc := .Values.services }}{{ if not $first }},{{ end }}{{ $first = false }}{{ $name }}=http://{{ $name }}:{{ $svc.healthPort }}{{ end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.port }}
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: warehouse-api
+  labels:
+    {{- include "warehouse.labels" . | nindent 4 }}
+    app.kubernetes.io/name: warehouse-api
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/name: warehouse-api
+  ports:
+    - name: http
+      port: {{ .Values.api.port }}
+      targetPort: http
+{{- end }}

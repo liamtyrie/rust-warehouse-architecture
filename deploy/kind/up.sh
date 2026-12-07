@@ -25,30 +25,35 @@ fi
 
 step() { printf '\n==> %s\n' "$*"; }
 
+# Every kubectl/helm call names the kind cluster's context explicitly, so this script can never
+# act on another cluster in your kubeconfig, whatever the current context is.
+CONTEXT="kind-$CLUSTER"
+k() { kubectl --context "$CONTEXT" "$@"; }
+h() { helm --kube-context "$CONTEXT" "$@"; }
+
 step "Cluster"
 if ! kind get clusters | grep -qx "$CLUSTER"; then
   kind create cluster --config "$ROOT/deploy/kind/cluster.yaml"
 fi
-kubectl config use-context "kind-$CLUSTER" >/dev/null
-kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+k create namespace "$NS" --dry-run=client -o yaml | k apply -f - >/dev/null
 
 # CPU requests below are kept small so everything fits on a laptop-sized kind node; they're
 # reservations for scheduling, not limits.
 step "Operators: Strimzi (Kafka), MongoDB, KEDA (autoscaling)"
-helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator \
+h upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator \
   --version "$STRIMZI_VERSION" --namespace strimzi --create-namespace \
   --set "watchNamespaces={$NS}" \
   --set resources.requests.cpu=50m --set resources.requests.memory=256Mi \
   --wait
 helm repo add mongodb https://mongodb.github.io/helm-charts --force-update >/dev/null
-helm upgrade --install mongodb-operator mongodb/mongodb-kubernetes \
+h upgrade --install mongodb-operator mongodb/mongodb-kubernetes \
   --version "$MONGODB_OPERATOR_VERSION" --namespace "$NS" \
   --set "operator.watchedResources={mongodbcommunity}" \
   --set operator.resources.requests.cpu=50m --set operator.resources.requests.memory=128Mi \
   --wait
 
 helm repo add kedacore https://kedacore.github.io/charts --force-update >/dev/null
-helm upgrade --install keda kedacore/keda \
+h upgrade --install keda kedacore/keda \
   --version "$KEDA_VERSION" --namespace keda --create-namespace \
   --set resources.operator.requests.cpu=20m \
   --set resources.metricServer.requests.cpu=20m \
@@ -57,21 +62,21 @@ helm upgrade --install keda kedacore/keda \
 
 step "Kafka and MongoDB"
 # Generated once and kept in the cluster only.
-if ! kubectl -n "$NS" get secret warehouse-mongodb-password >/dev/null 2>&1; then
-  kubectl -n "$NS" create secret generic warehouse-mongodb-password \
+if ! k -n "$NS" get secret warehouse-mongodb-password >/dev/null 2>&1; then
+  k -n "$NS" create secret generic warehouse-mongodb-password \
     --from-literal=password="$(openssl rand -hex 24)" >/dev/null
 fi
-kubectl apply -f "$ROOT/deploy/kind/kafka.yaml" -f "$ROOT/deploy/kind/mongodb.yaml"
+k apply -f "$ROOT/deploy/kind/kafka.yaml" -f "$ROOT/deploy/kind/mongodb.yaml"
 echo "Waiting for Kafka..."
-kubectl -n "$NS" wait kafka/warehouse --for=condition=Ready --timeout=10m
+k -n "$NS" wait kafka/warehouse --for=condition=Ready --timeout=10m
 echo "Waiting for MongoDB..."
-kubectl -n "$NS" wait mongodbcommunity/warehouse-mongodb \
+k -n "$NS" wait mongodbcommunity/warehouse-mongodb \
   --for=jsonpath='{.status.phase}'=Running --timeout=10m
-until kubectl -n "$NS" get secret warehouse-mongodb-uri >/dev/null 2>&1; do sleep 2; done
+until k -n "$NS" get secret warehouse-mongodb-uri >/dev/null 2>&1; do sleep 2; done
 
 TAG="dev-$(date +%Y%m%d%H%M%S)"
 if [[ -n "${SKIP_BUILD:-}" ]]; then
-  TAG="$(kubectl -n "$NS" get deploy stow-service -o jsonpath='{.spec.template.spec.containers[0].image}' | cut -d: -f2)"
+  TAG="$(k -n "$NS" get deploy stow-service -o jsonpath='{.spec.template.spec.containers[0].image}' | cut -d: -f2)"
   step "Reusing image warehouse:$TAG"
 else
   step "Image warehouse:$TAG"
@@ -87,7 +92,7 @@ fi
 step "Warehouse chart"
 # Setup and import run as Jobs before the services start (Helm hooks); a failed Job fails
 # the release.
-helm upgrade --install warehouse "$ROOT/deploy/helm/warehouse" \
+h upgrade --install warehouse "$ROOT/deploy/helm/warehouse" \
   --namespace "$NS" \
   -f "$ROOT/deploy/helm/warehouse/values-local.yaml" \
   --set image.tag="$TAG" \
@@ -95,4 +100,4 @@ helm upgrade --install warehouse "$ROOT/deploy/helm/warehouse" \
   --set-file catalog.productsCsv="$ROOT/seed/products.csv" \
   --wait --timeout 10m
 
-kubectl -n "$NS" get pods
+k -n "$NS" get pods

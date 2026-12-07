@@ -31,6 +31,7 @@ struct Summary {
     units: i64,
     last_hour_receipts: i64,
     last_hour_units: i64,
+    damaged_units: i64,
 }
 
 async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
@@ -45,6 +46,7 @@ async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
                 "_id": null,
                 "receipts": { "$sum": 1 },
                 "units": { "$sum": { "$toLong": "$quantity" } },
+                "damaged": { "$sum": { "$toLong": { "$ifNull": ["$damaged", 0] } } },
             } });
             let d = db
                 .collection::<Document>("receipts")
@@ -56,16 +58,18 @@ async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
             Ok::<_, mongodb::error::Error>((
                 d.get_i32("receipts").map(i64::from).unwrap_or(0),
                 d.get_i64("units").unwrap_or(0),
+                d.get_i64("damaged").unwrap_or(0),
             ))
         }
     };
-    let (receipts, units) = totals(None).await?;
-    let (last_hour_receipts, last_hour_units) = totals(Some(seconds_ago(3600))).await?;
+    let (receipts, units, damaged_units) = totals(None).await?;
+    let (last_hour_receipts, last_hour_units, _) = totals(Some(seconds_ago(3600))).await?;
     Ok(Json(Summary {
         receipts,
         units,
         last_hour_receipts,
         last_hour_units,
+        damaged_units,
     }))
 }
 
@@ -77,6 +81,8 @@ struct StoredReceipt {
     shipment_id: u64,
     sku: u64,
     quantity: u32,
+    #[serde(default)]
+    damaged: u32,
     received_by: u64,
     received_at: DateTime,
 }
@@ -87,6 +93,7 @@ struct ReceiptRow {
     shipment_id: u64,
     sku: u64,
     quantity: u32,
+    damaged: u32,
     received_by: u64,
     received_at: String,
 }
@@ -111,6 +118,7 @@ async fn recent(
                 shipment_id: r.shipment_id,
                 sku: r.sku,
                 quantity: r.quantity,
+                damaged: r.damaged,
                 received_by: r.received_by,
                 received_at: iso(r.received_at),
             })

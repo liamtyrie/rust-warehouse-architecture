@@ -13,7 +13,7 @@
 //!
 //! - **6** for the main flow topics: room for 1, 2, 3 or 6 instances to divide the work evenly,
 //!   and still cheap for a broker at this scale.
-//! - **3** for the catalog: low volume, read mostly at start-up.
+//! - **3** for the catalog and Problem Solve: low volume.
 //! - **1** for dead-letter topics: trickle volume, and one partition keeps failures in the order
 //!   they happened, which is easier to reason about when replaying.
 //!
@@ -30,6 +30,10 @@ pub const PRODUCT_DETAILS_CHANGED: &str = "catalog.product-details-changed";
 pub const ITEMS_RECEIVED: &str = "inbound.items-received";
 pub const ITEM_STOWED: &str = "stow.item-stowed";
 pub const STOCK_LEVEL_CHANGED: &str = "inventory.stock-level-changed";
+/// Problem Solve's intake. Unlike the other topics it has more than one producer: receive
+/// (damaged on arrival) and stow (nowhere to put it).
+pub const PROBLEM_REPORTED: &str = "problem-solve.reported";
+pub const PROBLEM_RESOLVED: &str = "problem-solve.resolved";
 
 const DEAD_LETTER_SUFFIX: &str = ".dlq";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -87,6 +91,8 @@ pub fn main_topics() -> Vec<TopicSpec> {
         TopicSpec::new(ITEMS_RECEIVED, 6, flow),
         TopicSpec::new(ITEM_STOWED, 6, flow),
         TopicSpec::new(STOCK_LEVEL_CHANGED, 6, flow),
+        TopicSpec::new(PROBLEM_REPORTED, 3, flow),
+        TopicSpec::new(PROBLEM_RESOLVED, 3, flow),
     ]
 }
 

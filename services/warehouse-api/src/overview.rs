@@ -22,6 +22,16 @@ const FLOW: &[(&str, &str, &[&str])] = &[
     (topics::ITEMS_RECEIVED, "inbound-relay", &["stow-service"]),
     (topics::ITEM_STOWED, "stow-service", &["inventory-service"]),
     (topics::STOCK_LEVEL_CHANGED, "inventory-service", &[]),
+    (
+        topics::PROBLEM_REPORTED,
+        "inbound-relay, stow-service",
+        &["problem-solve-service"],
+    ),
+    (
+        topics::PROBLEM_RESOLVED,
+        "problem-solve-service",
+        &["stow-service.restow"],
+    ),
 ];
 
 /// Group whose position in a dead-letter topic marks what's been handled (`warehouse-ops`).

@@ -18,9 +18,13 @@
 //! Among bins that qualify, the choice is random ("random stow", as Amazon does): spreading each
 //! product around the building shortens average pick walks and uses space evenly. A bin that can
 //! take the whole quantity is preferred; otherwise the quantity is split across several.
+//!
+//! Whatever can't be placed (the qualifying bins are full, or no bin could ever take it) is
+//! reported back as a [`Shortfall`], and the stower takes those units to Problem Solve.
 
 use std::collections::{HashMap, HashSet};
 
+use common_events::problem_solve::ProblemReason;
 use common_layout::BinSpec;
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -33,18 +37,20 @@ use crate::model::{Bay, Bin, Item};
 /// Safety valve so a pathological case can't loop forever inside a transaction.
 const MAX_PLACEMENT_ATTEMPTS: usize = 50;
 
-#[derive(Debug, thiserror::Error)]
-pub enum AllocationError {
-    #[error("MongoDB error: {0}")]
-    Mongo(#[from] mongodb::error::Error),
-    /// Suitable bins exist but are currently too full. May succeed later.
-    #[error("No free space for {remaining} remaining units")]
-    NoSpace { remaining: i64 },
-    /// No bin in the building could ever take this product (too big, too heavy, wrong
-    /// temperature, hazmat with no cage...). Needs a person: in an Amazon FC this goes to
-    /// "problem solve".
-    #[error("No location in the layout can hold this product: {0}")]
-    NoCompatibleLocation(String),
+/// Units that couldn't be put away, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortfall {
+    pub units: u32,
+    pub reason: ProblemReason,
+    pub detail: String,
+}
+
+/// The outcome of stowing a quantity: where units went, and any left over.
+#[derive(Debug, Default)]
+pub struct Allocation {
+    /// `(bin_id, units)`.
+    pub placements: Vec<(String, u32)>,
+    pub shortfall: Option<Shortfall>,
 }
 
 #[derive(Debug, Default)]
@@ -252,7 +258,8 @@ fn available(item: &Item, units: i64, excluded_bays: &[String]) -> Document {
     filter
 }
 
-/// Reserve space for `quantity` units of `item`, returning `(bin_id, units)` placements.
+/// Reserve space for up to `quantity` units of `item`. Units that can't be placed come back as
+/// the allocation's shortfall rather than an error, so the rest can still be put away.
 ///
 /// Runs inside the caller's transaction, so if anything later fails every reservation is rolled
 /// back with it. Concurrent stows touching the same bin cause a write conflict, which aborts one
@@ -263,7 +270,7 @@ pub async fn allocate(
     session: &mut ClientSession,
     item: &Item,
     quantity: u32,
-) -> Result<Vec<(String, u32)>, AllocationError> {
+) -> mongodb::error::Result<Allocation> {
     let mut remaining = i64::from(quantity);
     let mut placements = Vec::new();
     // Bays found to be at their load limit during this allocation.
@@ -279,7 +286,14 @@ pub async fn allocate(
             Some(bin) => bin,
             None => match random_bin(bins, session, available(item, 1, &full_bays)).await? {
                 Some(bin) => bin,
-                None => return Err(no_space_or_incompatible(bins, session, item, remaining).await?),
+                None => {
+                    return Ok(Allocation {
+                        shortfall: Some(
+                            no_space_or_incompatible(bins, session, item, remaining).await?,
+                        ),
+                        placements,
+                    })
+                }
             },
         };
 
@@ -342,10 +356,16 @@ pub async fn allocate(
         remaining -= take;
     }
 
-    if remaining > 0 {
-        return Err(AllocationError::NoSpace { remaining });
-    }
-    Ok(placements)
+    // Only reached if the attempt limit ran out (many bins each taking a few units).
+    let shortfall = (remaining > 0).then(|| Shortfall {
+        units: remaining as u32,
+        reason: ProblemReason::NoSpace,
+        detail: format!("no free space for {remaining} remaining units"),
+    });
+    Ok(Allocation {
+        placements,
+        shortfall,
+    })
 }
 
 /// Tell "full right now" apart from "could never fit".
@@ -354,23 +374,31 @@ async fn no_space_or_incompatible(
     session: &mut ClientSession,
     item: &Item,
     remaining: i64,
-) -> Result<AllocationError, AllocationError> {
+) -> mongodb::error::Result<Shortfall> {
     let compatible_bins = bins
         .count_documents(compatible(item))
         .session(&mut *session)
         .await?;
 
     Ok(if compatible_bins == 0 {
-        AllocationError::NoCompatibleLocation(format!(
-            "sku {} ({}{}, sides {:?} mm, {} g)",
-            item.sku,
-            item.temperature.as_str(),
-            if item.hazmat { ", hazmat" } else { "" },
-            item.dimensions_sorted_mm,
-            item.weight_g,
-        ))
+        Shortfall {
+            units: remaining as u32,
+            reason: ProblemReason::NoCompatibleLocation,
+            detail: format!(
+                "no location in the layout can hold sku {} ({}{}, sides {:?} mm, {} g)",
+                item.sku,
+                item.temperature.as_str(),
+                if item.hazmat { ", hazmat" } else { "" },
+                item.dimensions_sorted_mm,
+                item.weight_g,
+            ),
+        }
     } else {
-        AllocationError::NoSpace { remaining }
+        Shortfall {
+            units: remaining as u32,
+            reason: ProblemReason::NoSpace,
+            detail: format!("compatible bins are full; no space for {remaining} units"),
+        }
     })
 }
 
@@ -378,7 +406,7 @@ async fn random_bin(
     bins: &Collection<Bin>,
     session: &mut ClientSession,
     filter: Document,
-) -> Result<Option<Bin>, AllocationError> {
+) -> mongodb::error::Result<Option<Bin>> {
     let mut cursor = bins
         .aggregate([doc! { "$match": filter }, doc! { "$sample": { "size": 1 } }])
         .session(&mut *session)

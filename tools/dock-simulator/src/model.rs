@@ -17,7 +17,11 @@ pub struct Receipt {
     pub receipt_id: String,
     pub shipment_id: u64,
     pub sku: u64,
+    /// Every unit scanned, including any damaged.
     pub quantity: u32,
+    /// Units found damaged and sent to Problem Solve.
+    #[serde(default)]
+    pub damaged: u32,
     pub received_by: u64,
     pub received_at: DateTime,
 }

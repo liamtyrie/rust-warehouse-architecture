@@ -1,4 +1,6 @@
-//! Stow (put-away): consumes `ItemsReceived`, chooses bins, and publishes `ItemStowed`.
+//! Stow (put-away): consumes `ItemsReceived`, chooses bins, and publishes `ItemStowed`. Units
+//! that can't be placed go to Problem Solve (`ProblemReported`); units Problem Solve releases
+//! for restow (`ProblemResolved`) come back through the same logic.
 //!
 //! The outbox relay runs in-process alongside the consumers. They only share the database, so
 //! the relay could equally be split out into its own service like `inbound-relay`.
@@ -29,12 +31,13 @@ use common_outbox::{Outbox, OutboxRelay, RelayConfig};
 use common_runtime::{
     checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
 };
-use handler::StowHandler;
+use handler::{RestowHandler, StowHandler};
 use mongodb::{bson::doc, IndexModel};
 
 const DB_NAME: &str = "warehouse_stow";
 const CONSUMER_GROUP: &str = "stow-service";
 const CATALOG_CONSUMER_GROUP: &str = "stow-service.catalog";
+const RESTOW_CONSUMER_GROUP: &str = "stow-service.restow";
 const HEALTH_PORT: u16 = 8093;
 
 #[derive(Parser)]
@@ -71,8 +74,12 @@ async fn main() -> ExitCode {
 
 fn topics() -> Vec<TopicSpec> {
     topics::for_service(
-        &[topics::ITEM_STOWED],
-        &[topics::ITEMS_RECEIVED, topics::PRODUCT_DETAILS_CHANGED],
+        &[topics::ITEM_STOWED, topics::PROBLEM_REPORTED],
+        &[
+            topics::ITEMS_RECEIVED,
+            topics::PRODUCT_DETAILS_CHANGED,
+            topics::PROBLEM_RESOLVED,
+        ],
     )
 }
 
@@ -137,7 +144,15 @@ async fn run() -> Result<(), BoxError> {
         &kafka,
         topics::ITEMS_RECEIVED,
         CONSUMER_GROUP,
-        Box::new(handler),
+        Box::new(handler.clone()),
+        producer.clone(),
+    )?;
+    // Units Problem Solve has released back to stow ("restow" decisions).
+    let restow_consumer = EventConsumer::new(
+        &kafka,
+        topics::PROBLEM_RESOLVED,
+        RESTOW_CONSUMER_GROUP,
+        Box::new(RestowHandler(handler)),
         producer.clone(),
     )?;
     // Keeps the local product copy current. Separate consumer group, so catalog updates are
@@ -179,6 +194,7 @@ async fn run() -> Result<(), BoxError> {
             ),
             Component::new("items-received consumer", consumer.start(&shutdown)),
             Component::new("catalog consumer", catalog_consumer.start(&shutdown)),
+            Component::new("restow consumer", restow_consumer.start(&shutdown)),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;
                 Ok::<_, BoxError>(())

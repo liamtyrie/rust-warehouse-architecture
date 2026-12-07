@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use chrono::Utc;
+use common_events::problem_solve::{ProblemReported, ProblemResolved, ProblemSource, Resolution};
 use common_events::{inbound::ItemsReceived, stow::ItemStowed, DomainEvent, EventEnvelope};
 use common_kafka::MessageHandler;
 use common_kafka::{KafkaError, KafkaResult};
@@ -10,15 +11,13 @@ use mongodb::{
 };
 use uuid::Uuid;
 
-use crate::bins::{self, AllocationError};
+use crate::bins;
 use crate::model::{Bay, Bin, Item, ProductReplica, StowedItem};
 
 #[derive(Debug, thiserror::Error)]
 enum StowError {
     #[error(transparent)]
     Outbox(#[from] OutboxError),
-    #[error(transparent)]
-    Allocation(#[from] AllocationError),
     #[error("MongoDB error: {0}")]
     Mongo(#[from] mongodb::error::Error),
     /// The catalog event for this SKU hasn't reached us yet. Worth retrying for a while.
@@ -26,7 +25,16 @@ enum StowError {
     UnknownProduct(u64),
 }
 
+/// Something to put away: a delivery from receive, or units released from Problem Solve.
+struct StowRequest<'a> {
+    receipt_id: &'a str,
+    sku: u64,
+    quantity: u32,
+}
+
 /// Reacts to `ItemsReceived` by putting the stock away and emitting one `ItemStowed` per bin.
+/// Anything that can't be placed is sent to Problem Solve (`ProblemReported`).
+#[derive(Clone)]
 pub struct StowHandler {
     outbox: Outbox,
     bins: Collection<Bin>,
@@ -60,9 +68,14 @@ impl StowHandler {
     }
 
     /// Everything below happens in one transaction: marking the incoming event as processed,
-    /// reserving bin space, recording the put-away and staging the outgoing events. A crash at
-    /// any point leaves no trace, and the redelivered message starts again from scratch.
-    async fn stow(&self, incoming: &EventEnvelope<ItemsReceived>) -> Result<(), StowError> {
+    /// reserving bin space, recording the put-away and staging the outgoing events (including
+    /// any units sent to Problem Solve). A crash at any point leaves no trace, and the
+    /// redelivered message starts again from scratch.
+    async fn stow<E>(
+        &self,
+        incoming: &EventEnvelope<E>,
+        received: StowRequest<'_>,
+    ) -> Result<(), StowError> {
         let Some(mut uow) = self.outbox.begin_for_event(incoming).await? else {
             tracing::info!(
                 event_id = incoming.event_id,
@@ -71,7 +84,6 @@ impl StowHandler {
             return Ok(());
         };
 
-        let received = &incoming.payload;
         let product = self
             .products
             .find_one(doc! { "_id": received.sku as i64 })
@@ -80,7 +92,7 @@ impl StowHandler {
             .ok_or(StowError::UnknownProduct(received.sku))?;
         let item = Item::from(&product);
 
-        let placements = bins::allocate(
+        let allocation = bins::allocate(
             &self.bins,
             &self.bays,
             uow.session(),
@@ -89,10 +101,10 @@ impl StowHandler {
         )
         .await?;
 
-        for (bin_id, quantity) in &placements {
+        for (bin_id, quantity) in &allocation.placements {
             let stowed = ItemStowed {
                 stow_id: Uuid::new_v4().to_string(),
-                receipt_id: received.receipt_id.clone(),
+                receipt_id: received.receipt_id.to_string(),
                 sku: received.sku,
                 quantity: *quantity,
                 bin_id: bin_id.clone(),
@@ -116,6 +128,24 @@ impl StowHandler {
                 .await?;
         }
 
+        // What didn't fit goes to Problem Solve, in the same transaction as what did.
+        if let Some(shortfall) = &allocation.shortfall {
+            uow.publish(&EventEnvelope::caused_by(
+                ProblemReported {
+                    problem_id: Uuid::new_v4().to_string(),
+                    source: ProblemSource::Stow,
+                    reason: shortfall.reason,
+                    detail: shortfall.detail.clone(),
+                    receipt_id: received.receipt_id.to_string(),
+                    sku: received.sku,
+                    quantity: shortfall.units,
+                    reported_at: Utc::now(),
+                },
+                incoming,
+            ))
+            .await?;
+        }
+
         uow.commit().await?;
 
         tracing::info!(
@@ -123,9 +153,19 @@ impl StowHandler {
             sku = received.sku,
             product = product.name,
             quantity = received.quantity,
-            bins = ?placements,
+            bins = ?allocation.placements,
             "Stowed"
         );
+        if let Some(shortfall) = allocation.shortfall {
+            tracing::warn!(
+                receipt_id = received.receipt_id,
+                sku = received.sku,
+                units = shortfall.units,
+                reason = ?shortfall.reason,
+                "Sent to Problem Solve: {}",
+                shortfall.detail
+            );
+        }
         Ok(())
     }
 }
@@ -145,15 +185,45 @@ impl MessageHandler for StowHandler {
             return Err(KafkaError::Rejected("received quantity is zero".into()));
         }
 
-        match self.stow(&incoming).await {
-            Ok(()) => Ok(()),
-            // Retrying can't help: straight to the dead-letter topic for a person to resolve.
-            Err(e @ StowError::Allocation(AllocationError::NoCompatibleLocation(_))) => {
-                Err(KafkaError::Rejected(e.to_string()))
-            }
-            // Everything else (write conflicts, DB blips, a full warehouse, a product whose
-            // catalog entry is still in flight) is retried, then dead-lettered.
-            Err(e) => Err(KafkaError::Handler(e.to_string())),
+        let request = StowRequest {
+            receipt_id: &incoming.payload.receipt_id,
+            sku: incoming.payload.sku,
+            quantity: incoming.payload.quantity,
+        };
+        // Units that can't be placed don't fail the message (they go to Problem Solve), so
+        // anything left here is transient: write conflicts, DB blips, or a product whose
+        // catalog entry is still in flight. Retried, then dead-lettered.
+        self.stow(&incoming, request)
+            .await
+            .map_err(|e| KafkaError::Handler(e.to_string()))
+    }
+}
+
+/// Reacts to `ProblemResolved`: a "restow" decision sends the units back to stow. Other
+/// resolutions mean the stock leaves the building, which isn't stow's business.
+pub struct RestowHandler(pub StowHandler);
+
+#[async_trait]
+impl MessageHandler for RestowHandler {
+    async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
+        let incoming: EventEnvelope<ProblemResolved> = serde_json::from_slice(payload)?;
+        if incoming.event_type != ProblemResolved::EVENT_TYPE {
+            return Err(KafkaError::Rejected(format!(
+                "unexpected event type {}",
+                incoming.event_type
+            )));
         }
+        if incoming.payload.resolution != Resolution::Restow || incoming.payload.quantity == 0 {
+            return Ok(());
+        }
+        let request = StowRequest {
+            receipt_id: &incoming.payload.receipt_id,
+            sku: incoming.payload.sku,
+            quantity: incoming.payload.quantity,
+        };
+        self.0
+            .stow(&incoming, request)
+            .await
+            .map_err(|e| KafkaError::Handler(e.to_string()))
     }
 }

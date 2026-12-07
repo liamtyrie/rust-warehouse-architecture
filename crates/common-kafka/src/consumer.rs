@@ -8,9 +8,8 @@ use rdkafka::consumer::{
     BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance, StreamConsumer,
 };
 use rdkafka::message::{BorrowedMessage, Headers, Message};
+use rdkafka::types::RDKafkaErrorCode;
 use rdkafka::ClientConfig;
-use rdkafka::{Offset, TopicPartitionList};
-use std::collections::HashMap;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -77,15 +76,20 @@ pub trait MessageHandler: Send + Sync {
 
 /// Consumes a single topic with at-least-once semantics.
 ///
-/// Offsets are committed only after the handler succeeds. If the handler keeps failing, the
-/// message is published to `<topic>.dlq` and *then* committed, so a poison message never blocks
+/// A message's offset is stored only after the handler succeeds. If the handler keeps failing,
+/// the message is published to `<topic>.dlq` and *then* stored, so a poison message never blocks
 /// the partition and is never silently lost.
+///
+/// librdkafka commits the stored offsets every second, before giving up partitions in a
+/// rebalance, and on shutdown. A commit that fails (e.g. it races a rebalance) is simply retried
+/// on the next round. Committing each message once by hand would lose that commit for good:
+/// the partition would show lag forever, and lag-based autoscaling would never scale down.
 ///
 /// ## Shutdown
 ///
 /// When the shutdown token is cancelled the consumer stops taking new messages, lets the message
-/// in hand finish (a handler call is never cut off half-way), synchronously commits what it has
-/// processed, and leaves the group so its partitions are reassigned straight away instead of
+/// in hand finish (a handler call is never cut off half-way), synchronously commits the stored
+/// offsets, and leaves the group so its partitions are reassigned straight away instead of
 /// after a session timeout. A message that is mid-retry is abandoned *uncommitted*, so another
 /// instance picks it up; handlers are idempotent, so that's safe.
 pub struct EventConsumer {
@@ -110,7 +114,11 @@ impl EventConsumer {
         let consumer: StreamConsumer<LoggingContext> = ClientConfig::new()
             .set("bootstrap.servers", &config.brokers)
             .set("group.id", group_id)
-            .set("enable.auto.commit", "false")
+            // At-least-once: offsets are stored by hand after processing (never on receipt),
+            // and committed by librdkafka in the background.
+            .set("enable.auto.commit", "true")
+            .set("enable.auto.offset.store", "false")
+            .set("auto.commit.interval.ms", "1000")
             .set("auto.offset.reset", "earliest")
             .set("session.timeout.ms", "6000")
             .set("max.poll.interval.ms", "300000")
@@ -139,8 +147,6 @@ impl EventConsumer {
     /// Consume until `shutdown` is cancelled (or a fatal error occurs).
     pub async fn start(&self, shutdown: &CancellationToken) -> KafkaResult<()> {
         let mut message_stream = self.consumer.stream();
-        // Next offset to resume from, per partition, for everything fully handled.
-        let mut processed: HashMap<(String, i32), i64> = HashMap::new();
 
         loop {
             let message_result = tokio::select! {
@@ -188,46 +194,27 @@ impl EventConsumer {
                 }
             }
 
-            self.consumer
-                .commit_message(&message, CommitMode::Async)
-                .map_err(|e| KafkaError::MessageDelivery(e.to_string()))?;
-            processed.insert(
-                (message.topic().to_string(), message.partition()),
-                message.offset() + 1,
-            );
+            // Fails only if the partition was reassigned while we were handling the message;
+            // the new owner will process it again, which idempotent handlers make safe.
+            if let Err(e) = self.consumer.store_offset_from_message(&message) {
+                tracing::debug!(
+                    partition = message.partition(),
+                    offset = message.offset(),
+                    "Offset not stored (partition reassigned?): {e}"
+                );
+            }
         }
 
-        self.close(&processed);
+        self.close();
         Ok(())
     }
 
-    /// Make sure the last commits have landed, then leave the group.
-    fn close(&self, processed: &HashMap<(String, i32), i64>) {
-        if !processed.is_empty() {
-            let mut offsets = TopicPartitionList::new();
-            for ((topic, partition), offset) in processed {
-                let _ = offsets.add_partition_offset(topic, *partition, Offset::Offset(*offset));
-            }
-            // Only commit for partitions we still own; after a rebalance the new owner's
-            // position wins.
-            if let Ok(assigned) = self.consumer.assignment() {
-                let owned: Vec<(String, i32)> = assigned
-                    .elements()
-                    .iter()
-                    .map(|e| (e.topic().to_string(), e.partition()))
-                    .collect();
-                let mut ours = TopicPartitionList::new();
-                for e in offsets.elements() {
-                    if owned.contains(&(e.topic().to_string(), e.partition())) {
-                        let _ = ours.add_partition_offset(e.topic(), e.partition(), e.offset());
-                    }
-                }
-                if ours.count() > 0 {
-                    if let Err(e) = self.consumer.commit(&ours, CommitMode::Sync) {
-                        tracing::warn!(group = self.group_id, "Final commit failed: {e}");
-                    }
-                }
-            }
+    /// Make sure the last stored offsets are committed, then leave the group.
+    fn close(&self) {
+        match self.consumer.commit_consumer_state(CommitMode::Sync) {
+            Ok(())
+            | Err(rdkafka::error::KafkaError::ConsumerCommit(RDKafkaErrorCode::NoOffset)) => {}
+            Err(e) => tracing::warn!(group = self.group_id, "Final commit failed: {e}"),
         }
         self.consumer.unsubscribe();
         tracing::info!(group = self.group_id, "Consumer stopped and left the group");

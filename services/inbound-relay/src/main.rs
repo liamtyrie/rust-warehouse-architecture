@@ -1,4 +1,5 @@
-//! Relay for the inbound outbox: publishes committed `ItemsReceived` events to Kafka.
+//! Relay for the inbound outbox: publishes committed `ItemsReceived` events (and
+//! `ProblemReported` for units damaged on arrival) to Kafka.
 //!
 //! Runs as its own process so receiving keeps working (events simply queue up in MongoDB) even
 //! if Kafka or the relay is down. Running several copies is safe: records are claimed with a
@@ -54,7 +55,7 @@ async fn main() -> ExitCode {
 }
 
 fn produces() -> Vec<TopicSpec> {
-    topics::for_service(&[topics::ITEMS_RECEIVED], &[])
+    topics::for_service(&[topics::ITEMS_RECEIVED, topics::PROBLEM_REPORTED], &[])
 }
 
 async fn setup() -> Result<(), BoxError> {

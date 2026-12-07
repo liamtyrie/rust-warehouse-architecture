@@ -1,13 +1,15 @@
-//! Backend for the dashboard (`client/`). Read-only: it never changes anything.
+//! Backend for the dashboard (`client/`). It holds no data and makes no decisions: reads are
+//! combined or passed through, and the few actions (e.g. resolving a Problem Solve case) are
+//! forwarded to the service that owns them.
 //!
 //! - `GET /api/overview`: every service's readiness and outbox backlog, and the event pipeline
 //!   from Kafka (topics, consumer-group lag, dead-letter counts), in one call.
-//! - `GET /api/services/{service}/{path}`: passes through to that service's own read-only
+//! - `GET`/`POST /api/services/{service}/{path}`: passes through to that service's own
 //!   `/api/{path}`. Services own their data; this just gives the browser one address.
 //! - Everything else: the built dashboard from `STATIC_DIR`, if set (single origin, no CORS).
 //!
 //! Environment:
-//! - `SERVICES`: `name=url,...` (default: the local ports 8091–8094)
+//! - `SERVICES`: `name=url,...` (default: the local ports 8091–8095)
 //! - `STATIC_DIR`: built dashboard to serve (e.g. `client/dist`)
 //! - `HEALTH_PORT`: HTTP port (default 8090), plus the usual `KAFKA_BROKERS`, `LOG_FORMAT`
 
@@ -17,8 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
+use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -33,7 +36,8 @@ const HTTP_PORT: u16 = 8090;
 const DEFAULT_SERVICES: &str = "catalog-service=http://localhost:8091,\
     inbound-relay=http://localhost:8092,\
     stow-service=http://localhost:8093,\
-    inventory-service=http://localhost:8094";
+    inventory-service=http://localhost:8094,\
+    problem-solve-service=http://localhost:8095";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -98,7 +102,7 @@ async fn run() -> Result<(), BoxError> {
 
     let mut routes = Router::new()
         .route("/api/overview", get(overview::overview))
-        .route("/api/services/{service}/{*path}", get(proxy))
+        .route("/api/services/{service}/{*path}", get(proxy).post(proxy))
         .with_state(state);
     if let Ok(dir) = std::env::var("STATIC_DIR") {
         // Unknown paths get index.html so client-side routes survive a page refresh.
@@ -119,11 +123,14 @@ async fn run() -> Result<(), BoxError> {
     .await
 }
 
-/// `GET /api/services/{service}/{path}` → `GET {service}/api/{path}`, response passed through.
+/// `GET`/`POST /api/services/{service}/{path}` → the same request to `{service}/api/{path}`,
+/// response passed through. POST bodies are forwarded as JSON.
 async fn proxy(
     State(state): State<AppState>,
     Path((service, path)): Path<(String, String)>,
     RawQuery(query): RawQuery,
+    method: Method,
+    body: Bytes,
 ) -> Response {
     let Some(base) = state.base_url(&service) else {
         return (
@@ -137,7 +144,16 @@ async fn proxy(
         url.push('?');
         url.push_str(&query);
     }
-    let response = match state.http.get(&url).send().await {
+    let request = if method == Method::POST {
+        state
+            .http
+            .post(&url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+    } else {
+        state.http.get(&url)
+    };
+    let response = match request.send().await {
         Ok(response) => response,
         Err(e) => {
             tracing::debug!(url, "Proxy request failed: {e}");

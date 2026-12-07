@@ -25,7 +25,7 @@ mod record;
 mod relay;
 
 pub use error::{OutboxError, OutboxResult};
-pub use outbox::{Outbox, UnitOfWork};
+pub use outbox::{Outbox, OutboxStats, UnitOfWork};
 pub use record::{OutboxRecord, OutboxStatus};
 pub use relay::{OutboxRelay, RelayConfig};
 

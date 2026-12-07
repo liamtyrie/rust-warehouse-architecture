@@ -155,15 +155,27 @@ impl Health {
     /// Serve `/healthz` and `/readyz` on `port` until `token` is cancelled. Readiness turns
     /// false the moment shutdown starts.
     pub async fn serve(self, port: u16, token: CancellationToken) -> Result<(), BoxError> {
+        self.serve_with(Router::new(), port, token).await
+    }
+
+    /// Like [`serve`](Self::serve), plus the service's own routes (e.g. a read-only `/api`) on
+    /// the same port, so each service exposes one HTTP port.
+    pub async fn serve_with(
+        self,
+        routes: Router,
+        port: u16,
+        token: CancellationToken,
+    ) -> Result<(), BoxError> {
         let app = Router::new()
             .route("/healthz", get(|| async { "ok" }))
             .route("/readyz", get(readyz))
-            .with_state(self.clone());
+            .with_state(self.clone())
+            .merge(routes);
 
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
             .await
             .map_err(|e| format!("health server could not bind port {port}: {e}"))?;
-        tracing::info!(port, "Health endpoints on /healthz and /readyz");
+        tracing::info!(port, "HTTP on port {port} (/healthz, /readyz)");
 
         let inner = self.inner.clone();
         axum::serve(listener, app)

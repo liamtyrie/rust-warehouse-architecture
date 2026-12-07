@@ -6,7 +6,9 @@
 //!   that stops the whole process if any one of them fails.
 //! - [`health`]: `/healthz` (liveness) and `/readyz` (readiness) over HTTP, fed by periodic
 //!   dependency checks ([`checks`]).
+//! - [`api`]: small helpers for each service's read-only `/api` routes.
 
+pub mod api;
 pub mod checks;
 pub mod health;
 pub mod logging;

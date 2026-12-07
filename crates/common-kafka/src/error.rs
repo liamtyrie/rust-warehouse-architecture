@@ -12,6 +12,8 @@ pub enum KafkaError {
     Deserialization(#[from] serde_json::Error),
     #[error("Connection timeout: {0}")]
     Timeout(String),
+    #[error("topic {0} does not exist")]
+    TopicNotFound(String),
     /// A handler failed for a reason that may succeed on retry (database down, write conflict...).
     #[error("Handler failed: {0}")]
     Handler(String),

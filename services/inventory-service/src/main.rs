@@ -7,6 +7,10 @@
 //!   their stock is stowed.
 //!
 //! - Takes picked units out of stock (`ItemPicked`), releasing their reservation.
+//! - Handles short picks (`PickShorted`): releases the missing units' reservation and reserves
+//!   them again elsewhere (`ReplacementAllocated` / `ReplacementBackordered`).
+//! - Applies ICQA counts: holds a bin while it's counted (`CountRequested`), then corrects the
+//!   books to the count (`BinCounted` → `StockAdjusted`) and retries what's waiting.
 //!
 //! As with stow, the outbox relay runs in-process.
 //!
@@ -20,7 +24,7 @@ mod model;
 
 use std::process::ExitCode;
 
-use allocation::AllocationRequest;
+use allocation::{AllocationRequest, Replacement};
 use clap::{Parser, Subcommand};
 use common_events::topics::{self, TopicSpec};
 use common_kafka::{EventConsumer, EventProducer, KafkaConfig, TopicAdmin};
@@ -28,7 +32,7 @@ use common_outbox::{Outbox, OutboxRelay, RelayConfig};
 use common_runtime::{
     checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
 };
-use handler::{InventoryHandler, OrderHandler, PickHandler};
+use handler::{CountHandler, InventoryHandler, OrderHandler, PickHandler, ShortHandler};
 use model::{BinStock, LedgerEntry, SkuStock};
 use mongodb::{bson::doc, IndexModel};
 
@@ -36,6 +40,8 @@ const DB_NAME: &str = "warehouse_inventory";
 const CONSUMER_GROUP: &str = "inventory-service";
 const ORDERS_CONSUMER_GROUP: &str = "inventory-service.orders";
 const PICKS_CONSUMER_GROUP: &str = "inventory-service.picks";
+const SHORTS_CONSUMER_GROUP: &str = "inventory-service.pick-exceptions";
+const COUNTS_CONSUMER_GROUP: &str = "inventory-service.counts";
 const HEALTH_PORT: u16 = 8094;
 
 #[derive(Parser)]
@@ -71,11 +77,17 @@ async fn main() -> ExitCode {
 
 fn topics() -> Vec<TopicSpec> {
     topics::for_service(
-        &[topics::STOCK_LEVEL_CHANGED, topics::ORDER_ALLOCATIONS],
+        &[
+            topics::STOCK_LEVEL_CHANGED,
+            topics::ORDER_ALLOCATIONS,
+            topics::STOCK_ADJUSTMENTS,
+        ],
         &[
             topics::ITEM_STOWED,
             topics::ORDER_PLACED,
             topics::ITEM_PICKED,
+            topics::PICK_EXCEPTIONS,
+            topics::BIN_COUNTS,
         ],
     )
 }
@@ -115,6 +127,14 @@ async fn setup() -> Result<(), BoxError> {
                 .build(),
         ])
         .await?;
+    db.collection::<Replacement>("replacements")
+        .create_index(
+            // Waiting replacements for a SKU, oldest first.
+            IndexModel::builder()
+                .keys(doc! { "sku": 1, "status": 1, "requested_at": 1 })
+                .build(),
+        )
+        .await?;
     TopicAdmin::new(&KafkaConfig::from_env())?
         .ensure_topics(&topics())
         .await?;
@@ -149,7 +169,21 @@ async fn run() -> Result<(), BoxError> {
         &kafka,
         topics::ITEM_PICKED,
         PICKS_CONSUMER_GROUP,
-        Box::new(PickHandler(InventoryHandler::new(outbox))),
+        Box::new(PickHandler(InventoryHandler::new(outbox.clone()))),
+        producer.clone(),
+    )?;
+    let shorts = EventConsumer::new(
+        &kafka,
+        topics::PICK_EXCEPTIONS,
+        SHORTS_CONSUMER_GROUP,
+        Box::new(ShortHandler(InventoryHandler::new(outbox.clone()))),
+        producer.clone(),
+    )?;
+    let counts = EventConsumer::new(
+        &kafka,
+        topics::BIN_COUNTS,
+        COUNTS_CONSUMER_GROUP,
+        Box::new(CountHandler(InventoryHandler::new(outbox))),
         producer,
     )?;
 
@@ -183,6 +217,8 @@ async fn run() -> Result<(), BoxError> {
             Component::new("item-stowed consumer", consumer.start(&shutdown)),
             Component::new("order-placed consumer", orders.start(&shutdown)),
             Component::new("item-picked consumer", picks.start(&shutdown)),
+            Component::new("pick-exceptions consumer", shorts.start(&shutdown)),
+            Component::new("bin-counts consumer", counts.start(&shutdown)),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;
                 Ok::<_, BoxError>(())

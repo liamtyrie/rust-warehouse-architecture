@@ -65,9 +65,15 @@ pub struct OrderPicked {
     pub order_id: String,
     pub pick_list_id: String,
     pub picker_id: String,
+    /// The tote the last unit went into.
     pub tote_id: String,
+    /// Units in totes.
     pub units: u32,
     pub picked_at: DateTime<Utc>,
+    /// Every tote holding part of the order: more than one if a short pick was re-picked
+    /// later.
+    #[serde(default)]
+    pub totes: Vec<String>,
 }
 
 impl DomainEvent for OrderPicked {
@@ -80,5 +86,46 @@ impl DomainEvent for OrderPicked {
 
     fn partition_key(&self) -> String {
         self.order_id.clone()
+    }
+}
+
+/// A picker found fewer units in a bin than the pick asked for. They picked what they found
+/// (`found`, also published as `ItemPicked` if non-zero); the rest are missing.
+///
+/// Inventory releases the missing units' reservation and re-reserves them elsewhere for the
+/// order; ICQA counts the bin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PickShorted {
+    /// Also the id of the replacement that inventory reserves for the missing units.
+    pub short_id: String,
+    pub pick_id: String,
+    pub pick_list_id: String,
+    pub order_id: String,
+    pub sku: u64,
+    pub bin_id: String,
+    pub expected: u32,
+    pub found: u32,
+    pub tote_id: String,
+    pub picker_id: String,
+    pub reported_at: DateTime<Utc>,
+}
+
+impl PickShorted {
+    pub fn missing(&self) -> u32 {
+        self.expected.saturating_sub(self.found)
+    }
+}
+
+impl DomainEvent for PickShorted {
+    const EVENT_TYPE: &'static str = "PickShorted";
+    const TOPIC: &'static str = topics::PICK_EXCEPTIONS;
+
+    fn aggregate_id(&self) -> String {
+        self.short_id.clone()
+    }
+
+    /// By bin: ICQA folds shorts in the same bin into one count.
+    fn partition_key(&self) -> String {
+        self.bin_id.clone()
     }
 }

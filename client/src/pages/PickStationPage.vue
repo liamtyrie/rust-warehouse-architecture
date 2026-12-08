@@ -1,5 +1,17 @@
 <script setup lang="ts">
-import { ArrowRight, CheckCircle2, Hand, MapPin, PackageCheck, ScanLine, ShoppingBasket } from '@lucide/vue'
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Hand,
+  MapPin,
+  Minus,
+  PackageCheck,
+  PackageX,
+  Plus,
+  ScanLine,
+  ShoppingBasket,
+} from '@lucide/vue'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -11,6 +23,14 @@ import PageHeader from '@/components/PageHeader.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
 import { useClaimPickList, useConfirmPick, usePickList, useProductNames } from '@/composables/queries'
@@ -44,7 +64,8 @@ function getPickList() {
           return
         }
         listId.value = claimed.pick_list_id
-        done.value = new Set()
+        closed.value = new Map()
+        lastShort.value = null
         focusScan()
       },
       onError: (error) => toast.error('Couldn’t get a pick list', { description: actionError(error) }),
@@ -52,11 +73,22 @@ function getPickList() {
   )
 }
 
-/** Tasks confirmed here but maybe not yet reflected in the polled list. */
-const done = ref(new Set<string>())
+/** Tasks closed here (picked or short) but maybe not yet reflected in the polled list. */
+const closed = ref(new Map<string, PickTask>())
 
-const tasks = computed(() => [...(list.data.value?.tasks ?? [])].sort((a, b) => a.sequence - b.sequence))
-const remaining = computed(() => tasks.value.filter((t) => t.status !== 'picked' && !done.value.has(t.task_id)))
+/** The list's tasks in walk order, with anything closed here overlaid until the poll catches up. */
+const tasks = computed(() =>
+  [...(list.data.value?.tasks ?? [])]
+    .sort((a, b) => a.sequence - b.sequence)
+    .map((t) => (t.status === 'assigned' ? (closed.value.get(t.task_id) ?? t) : t)),
+)
+// Picked and short tasks are both closed: the route moves on either way.
+const remaining = computed(() => tasks.value.filter((t) => t.status === 'assigned'))
+const finished = computed(() =>
+  tasks.value
+    .filter((t) => t.status !== 'assigned')
+    .sort((a, b) => (b.picked_at ?? '').localeCompare(a.picked_at ?? '') || b.sequence - a.sequence),
+)
 const current = computed<PickTask | null>(() => remaining.value[0] ?? null)
 const upcoming = computed(() => remaining.value.slice(1))
 const pickedCount = computed(() => tasks.value.length - remaining.value.length)
@@ -64,13 +96,19 @@ const complete = computed(
   () => list.data.value != null && (list.data.value.status === 'completed' || (tasks.value.length > 0 && !current.value)),
 )
 
+/** Units that went into totes, and units that couldn't be found. */
+const unitsFound = (t: PickTask) => (t.status === 'short' ? (t.found ?? 0) : t.status === 'picked' ? t.quantity : 0)
+const unitsMissing = (t: PickTask) => (t.status === 'short' ? t.quantity - (t.found ?? 0) : 0)
+const unitsInTotes = computed(() => tasks.value.reduce((n, t) => n + unitsFound(t), 0))
+const unitsShort = computed(() => tasks.value.reduce((n, t) => n + unitsMissing(t), 0))
+
 /** Per-tote progress, counting picks confirmed here that the poll hasn't caught up with. */
 const totes = computed(() =>
   (list.data.value?.orders ?? []).map((o) => {
-    const picked = tasks.value.filter(
-      (t) => t.order_id === o.order_id && (t.status === 'picked' || done.value.has(t.task_id)),
-    ).length
-    return { ...o, picked, full: picked >= o.tasks }
+    const mine = tasks.value.filter((t) => t.order_id === o.order_id)
+    const picked = mine.filter((t) => t.status !== 'assigned').length
+    const short = mine.reduce((n, t) => n + unitsMissing(t), 0)
+    return { ...o, picked, short, full: picked >= o.tasks }
   }),
 )
 
@@ -103,15 +141,25 @@ function scan(code: string) {
   focusScan()
 }
 
-function pick(task: PickTask) {
+function markClosed(task: PickTask) {
+  closed.value = new Map(closed.value).set(task.task_id, task)
+}
+
+/** Confirm the current task. `quantity` below the task's is a short pick (0 = bin empty). */
+function pick(task: PickTask, quantity = task.quantity) {
   const pickListId = listId.value
   if (!pickListId || confirm.isPending.value) return
   scanError.value = null
+  lastShort.value = null
   confirm.mutate(
-    { pickListId, taskId: task.task_id, quantity: task.quantity },
+    { pickListId, taskId: task.task_id, quantity },
     {
       onSuccess: (result) => {
-        done.value = new Set(done.value).add(task.task_id)
+        markClosed(result.task)
+        shortTask.value = null
+        if (result.short) {
+          lastShort.value = { ...result.task, found: result.task.found ?? quantity }
+        }
         if (result.order_complete) {
           toast.success(`Order ${shortId(task.order_id)} complete in tote ${task.tote_id}`, {
             description: 'Ready for pack.',
@@ -122,8 +170,9 @@ function pick(task: PickTask) {
       },
       onError: (error) => {
         if (error instanceof ApiError && error.status === 409) {
-          // Already picked (e.g. confirmed twice): just move on.
-          done.value = new Set(done.value).add(task.task_id)
+          // Already picked or short (e.g. confirmed twice): move on; the poll brings the real outcome.
+          markClosed({ ...task, status: 'picked' })
+          shortTask.value = null
           list.refetch()
         } else {
           toast.error('Couldn’t confirm the pick', { description: actionError(error) })
@@ -134,10 +183,43 @@ function pick(task: PickTask) {
   )
 }
 
+// ── Short picks ─────────────────────────────────────────────────────────────────────────────
+// The bin has fewer than the pick asks for. The picker says how many they actually found
+// (possibly none); the rest are re-picked from another bin and this bin gets counted.
+
+const shortTask = ref<PickTask | null>(null)
+const found = ref(0)
+/** The last short pick reported here, shown until the next pick. */
+const lastShort = ref<PickTask | null>(null)
+
+function openShort(task: PickTask) {
+  shortTask.value = task
+  found.value = Math.max(0, task.quantity - 1)
+}
+
+function stepFound(by: number) {
+  const task = shortTask.value
+  if (!task) return
+  found.value = Math.max(0, Math.min(task.quantity - 1, found.value + by))
+}
+
+function reportShort(quantity: number) {
+  const task = shortTask.value
+  if (!task) return
+  pick(task, Math.max(0, Math.min(task.quantity - 1, Math.floor(quantity))))
+}
+
+function closeShort() {
+  if (confirm.isPending.value) return
+  shortTask.value = null
+  focusScan()
+}
+
 function leave() {
   listId.value = null
   nothingToPick.value = false
-  done.value = new Set()
+  closed.value = new Map()
+  lastShort.value = null
 }
 </script>
 
@@ -194,11 +276,36 @@ function leave() {
             <span class="font-mono font-medium">{{ list.data.value.picker_id }}</span>
             <span class="text-muted-foreground"> · list <span class="font-mono">{{ shortId(list.data.value.pick_list_id) }}</span></span>
           </span>
-          <span class="font-mono tabular-nums">{{ fmt(pickedCount) }} of {{ fmt(tasks.length) }} picks</span>
+          <span class="font-mono tabular-nums">
+            {{ fmt(pickedCount) }} of {{ fmt(tasks.length) }} picks
+            <span v-if="unitsShort" class="text-amber-600 dark:text-amber-400">· {{ fmt(unitsShort) }} unit(s) short</span>
+          </span>
         </div>
         <Progress :model-value="pct(pickedCount, tasks.length)" class="h-2" />
       </CardContent>
     </Card>
+
+    <!-- Short pick confirmation -->
+    <div
+      v-if="lastShort"
+      role="status"
+      class="flex gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm"
+    >
+      <AlertTriangle class="mt-0.5 size-5 shrink-0 text-amber-600 dark:text-amber-400" />
+      <div>
+        <p class="font-medium">
+          Short pick reported: {{ fmt(lastShort.found) }} of {{ fmt(lastShort.quantity) }} found
+          <span class="text-muted-foreground font-normal">
+            · bin <span class="font-mono">{{ lastShort.bin_id }}</span> · {{ nameOf(lastShort.sku) }}
+          </span>
+        </p>
+        <p class="text-muted-foreground">
+          The missing {{ lastShort.quantity - (lastShort.found ?? 0) === 1 ? 'unit' : 'units' }} will be re-picked from
+          another bin and the bin will be counted.
+        </p>
+      </div>
+      <Button variant="ghost" size="sm" class="ml-auto self-start" @click="lastShort = null">Dismiss</Button>
+    </div>
 
     <!-- Done -->
     <div
@@ -208,7 +315,10 @@ function leave() {
       <CheckCircle2 class="size-10 text-teal-600 dark:text-teal-400" />
       <p class="font-medium">Pick list complete</p>
       <p class="text-muted-foreground text-sm">
-        {{ fmt(totes.length) }} tote(s) ready for pack · {{ fmt(list.data.value?.units_total) }} units
+        {{ fmt(totes.length) }} tote(s) ready for pack · {{ fmt(unitsInTotes) }} units
+        <span v-if="unitsShort" class="text-amber-600 dark:text-amber-400">
+          · {{ fmt(unitsShort) }} short, to be re-picked
+        </span>
       </p>
       <div class="flex gap-2">
         <Button size="lg" :disabled="claim.isPending.value" @click="getPickList"><Hand /> Get next pick list</Button>
@@ -258,6 +368,16 @@ function leave() {
               <Button type="button" size="lg" :disabled="confirm.isPending.value" @click="pick(current)">
                 {{ confirm.isPending.value ? 'Confirming…' : 'Picked' }}
               </Button>
+              <Button
+                type="button"
+                size="lg"
+                variant="outline"
+                class="border-amber-500/50 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400"
+                :disabled="confirm.isPending.value"
+                @click="openShort(current)"
+              >
+                <PackageX /> Can't find all
+              </Button>
             </form>
             <p v-if="scanError" class="text-destructive text-sm">{{ scanError }}</p>
           </CardContent>
@@ -279,6 +399,29 @@ function leave() {
                 <Badge variant="outline" class="font-mono text-[11px]">{{ t.tote_id }}</Badge>
               </li>
             </ol>
+
+            <template v-if="finished.length">
+              <div class="text-muted-foreground mt-4 mb-1.5 text-xs font-medium uppercase">Done</div>
+              <ol class="space-y-1.5">
+                <li
+                  v-for="t in finished"
+                  :key="t.task_id"
+                  class="flex items-center gap-3 text-sm"
+                  :class="t.status === 'short' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'"
+                >
+                  <span class="w-24 shrink-0 font-mono text-xs">{{ t.bin_id }}</span>
+                  <span class="min-w-0 flex-1 truncate">{{ nameOf(t.sku) }}</span>
+                  <template v-if="t.status === 'short'">
+                    <span class="font-mono tabular-nums">{{ fmt(t.found ?? 0) }}/{{ fmt(t.quantity) }} found</span>
+                    <Badge variant="secondary" class="bg-amber-500/15 text-amber-700 dark:text-amber-400">Short</Badge>
+                  </template>
+                  <template v-else>
+                    <span class="font-mono tabular-nums">× {{ fmt(t.quantity) }}</span>
+                    <CheckCircle2 class="size-4 text-teal-600 dark:text-teal-400" />
+                  </template>
+                </li>
+              </ol>
+            </template>
           </CardContent>
         </Card>
       </div>
@@ -306,11 +449,74 @@ function leave() {
                 {{ fmt(t.picked) }}/{{ fmt(t.tasks) }}
               </span>
             </div>
-            <div class="text-muted-foreground text-xs">order {{ shortId(t.order_id) }} · {{ fmt(t.units) }} units</div>
+            <div class="text-muted-foreground text-xs">
+              order {{ shortId(t.order_id) }} · {{ fmt(t.units) }} units
+              <span v-if="t.short" class="text-amber-600 dark:text-amber-400">· {{ fmt(t.short) }} short</span>
+            </div>
             <Progress :model-value="pct(t.picked, t.tasks)" class="mt-1.5 h-1" />
           </div>
         </CardContent>
       </Card>
     </div>
   </template>
+
+  <!-- Short pick: how many were actually there? -->
+  <Dialog :open="shortTask !== null" @update:open="(open) => !open && closeShort()">
+    <DialogContent v-if="shortTask" class="sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>Can't find all {{ fmt(shortTask.quantity) }}?</DialogTitle>
+        <DialogDescription>
+          Bin <span class="font-mono">{{ shortTask.bin_id }}</span> · {{ nameOf(shortTask.sku) }}. Put what you found in
+          tote <span class="font-mono">{{ shortTask.tote_id }}</span>, then say how many that was.
+        </DialogDescription>
+      </DialogHeader>
+
+      <div class="space-y-2">
+        <Label for="short-found">Found</Label>
+        <div class="flex items-center gap-2">
+          <Button variant="outline" size="icon" aria-label="One fewer" :disabled="found <= 0" @click="stepFound(-1)">
+            <Minus />
+          </Button>
+          <input
+            id="short-found"
+            v-model.number="found"
+            type="number"
+            inputmode="numeric"
+            min="0"
+            :max="shortTask.quantity - 1"
+            class="border-input bg-background focus-visible:ring-ring/50 focus-visible:border-ring h-10 w-20 rounded-md border text-center font-mono text-2xl tabular-nums outline-none focus-visible:ring-[3px]"
+            @keydown.enter.prevent="reportShort(found)"
+          />
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="One more"
+            :disabled="found >= shortTask.quantity - 1"
+            @click="stepFound(1)"
+          >
+            <Plus />
+          </Button>
+          <span class="text-muted-foreground text-sm">of {{ fmt(shortTask.quantity) }}</span>
+        </div>
+        <p class="text-muted-foreground text-xs">
+          The missing units are re-picked from another bin, and this bin is sent for a count.
+        </p>
+      </div>
+
+      <DialogFooter class="gap-2 sm:justify-between">
+        <Button variant="outline" :disabled="confirm.isPending.value" @click="reportShort(0)">
+          <PackageX /> Bin empty (0)
+        </Button>
+        <div class="flex gap-2">
+          <Button variant="ghost" :disabled="confirm.isPending.value" @click="closeShort">Cancel</Button>
+          <Button
+            :disabled="confirm.isPending.value || !Number.isInteger(found) || found < 0 || found >= shortTask.quantity"
+            @click="reportShort(found)"
+          >
+            {{ confirm.isPending.value ? 'Reporting…' : `Report ${fmt(found)} found` }}
+          </Button>
+        </div>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 </template>

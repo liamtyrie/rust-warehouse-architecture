@@ -3,13 +3,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{topics, DomainEvent};
 
-/// Why stock moved. Only `Stow` is produced today; the rest are reserved for the services that
-/// will produce them (picking, cycle counts, damages...).
+/// Why stock moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MovementReason {
     Stow,
     Pick,
+    /// A correction to the books from a count.
     Adjustment,
 }
 
@@ -109,5 +109,83 @@ impl DomainEvent for OrderBackordered {
 
     fn partition_key(&self) -> String {
         self.order_id.clone()
+    }
+}
+
+/// Units of an order that were short at pick have been reserved again, in other bins.
+///
+/// On the allocations topic, keyed by order, after the order's own `OrderAllocated`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplacementAllocated {
+    /// The `short_id` of the short pick being replaced.
+    pub replacement_id: String,
+    pub order_id: String,
+    pub sku: u64,
+    pub quantity: u32,
+    pub bins: Vec<BinAllocation>,
+    pub allocated_at: DateTime<Utc>,
+}
+
+impl DomainEvent for ReplacementAllocated {
+    const EVENT_TYPE: &'static str = "ReplacementAllocated";
+    const TOPIC: &'static str = topics::ORDER_ALLOCATIONS;
+
+    fn aggregate_id(&self) -> String {
+        self.order_id.clone()
+    }
+
+    fn partition_key(&self) -> String {
+        self.order_id.clone()
+    }
+}
+
+/// No stock to replace a short pick yet. Retried, ahead of new orders, as stock arrives.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplacementBackordered {
+    pub replacement_id: String,
+    pub order_id: String,
+    pub sku: u64,
+    pub quantity: u32,
+    /// Units that could be reserved when it was checked.
+    pub available: i64,
+    pub backordered_at: DateTime<Utc>,
+}
+
+impl DomainEvent for ReplacementBackordered {
+    const EVENT_TYPE: &'static str = "ReplacementBackordered";
+    const TOPIC: &'static str = topics::ORDER_ALLOCATIONS;
+
+    fn aggregate_id(&self) -> String {
+        self.order_id.clone()
+    }
+
+    fn partition_key(&self) -> String {
+        self.order_id.clone()
+    }
+}
+
+/// Inventory corrected a bin's books to a count. `delta` (counted - books_before) may be 0: a
+/// count that matched is still worth knowing about.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockAdjusted {
+    pub count_id: String,
+    pub sku: u64,
+    pub bin_id: String,
+    pub books_before: i64,
+    pub counted: i64,
+    pub delta: i64,
+    pub adjusted_at: DateTime<Utc>,
+}
+
+impl DomainEvent for StockAdjusted {
+    const EVENT_TYPE: &'static str = "StockAdjusted";
+    const TOPIC: &'static str = topics::STOCK_ADJUSTMENTS;
+
+    fn aggregate_id(&self) -> String {
+        self.count_id.clone()
+    }
+
+    fn partition_key(&self) -> String {
+        self.bin_id.clone()
     }
 }

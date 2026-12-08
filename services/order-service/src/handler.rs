@@ -1,13 +1,38 @@
-//! Applies inventory's answer (`OrderAllocated` / `OrderBackordered`) to the order.
+//! Applies inventory's answer (`OrderAllocated` / `OrderBackordered`, and replacements for short
+//! picks) to the order.
 
 use async_trait::async_trait;
-use common_events::inventory::{OrderAllocated, OrderBackordered};
+use common_events::inventory::{
+    OrderAllocated, OrderBackordered, ReplacementAllocated, ReplacementBackordered,
+};
 use common_events::{DomainEvent, EventEnvelope};
 use common_kafka::{KafkaError, KafkaResult, MessageHandler};
 use mongodb::bson::{doc, to_bson, Bson, DateTime};
 use mongodb::Collection;
 
-use crate::model::{advance_to, Order};
+use crate::model::{advance_to, Order, OrderReplacement, ReplacementStatus};
+
+/// Records a replacement on the order under its id. Both of a replacement's events are on this
+/// topic with the order's key, so they arrive in order and the later one wins.
+fn set_replacement(
+    order_id: &str,
+    replacement_id: &str,
+    replacement: OrderReplacement,
+) -> KafkaResult<(
+    String,
+    mongodb::bson::Document,
+    Vec<mongodb::bson::Document>,
+)> {
+    let value = to_bson(&replacement).map_err(handler_error)?;
+    Ok((
+        order_id.to_string(),
+        doc! { "_id": order_id },
+        vec![doc! { "$set": {
+            format!("replacements.{replacement_id}"): { "$literal": value },
+            "updated_at": DateTime::now(),
+        } }],
+    ))
+}
 
 pub struct AllocationHandler {
     orders: Collection<Order>,
@@ -57,6 +82,34 @@ impl MessageHandler for AllocationHandler {
                         "updated_at": DateTime::now(),
                     } }],
                 )
+            }
+            ReplacementAllocated::EVENT_TYPE => {
+                let e: ReplacementAllocated = serde_json::from_value(incoming.payload)?;
+                set_replacement(
+                    &e.order_id,
+                    &e.replacement_id,
+                    OrderReplacement {
+                        sku: e.sku,
+                        quantity: e.quantity,
+                        status: ReplacementStatus::Allocated,
+                        bins: Some(e.bins),
+                        updated_at: DateTime::from_millis(e.allocated_at.timestamp_millis()),
+                    },
+                )?
+            }
+            ReplacementBackordered::EVENT_TYPE => {
+                let e: ReplacementBackordered = serde_json::from_value(incoming.payload)?;
+                set_replacement(
+                    &e.order_id,
+                    &e.replacement_id,
+                    OrderReplacement {
+                        sku: e.sku,
+                        quantity: e.quantity,
+                        status: ReplacementStatus::Backordered,
+                        bins: None,
+                        updated_at: DateTime::from_millis(e.backordered_at.timestamp_millis()),
+                    },
+                )?
             }
             other => {
                 return Err(KafkaError::Rejected(format!(

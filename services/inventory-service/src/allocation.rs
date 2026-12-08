@@ -6,6 +6,12 @@
 //! order is kept as a pending request and retried, oldest first, when stock for one of its SKUs
 //! is stowed.
 //!
+//! Units that turn out to be missing at pick (a short pick) are re-reserved for the order in
+//! other bins: a *replacement*. If there's no stock, the replacement waits and is retried with
+//! the backorders, ahead of them, since its order is already half picked.
+//!
+//! Bins on hold for a count, and the bin a short came from, are never allocated from.
+//!
 //! Everything runs inside the caller's transaction. Two allocations racing for the same stock
 //! touch the same `sku_stock` document, so one gets a write conflict and is retried: stock is
 //! never promised twice.
@@ -14,9 +20,11 @@ use std::collections::BTreeMap;
 
 use chrono::Utc;
 use common_events::inventory::{
-    AllocatedLine, BinAllocation, OrderAllocated, OrderBackordered, Shortage,
+    AllocatedLine, BinAllocation, OrderAllocated, OrderBackordered, ReplacementAllocated,
+    ReplacementBackordered, Shortage,
 };
 use common_events::orders::{OrderLine, OrderPlaced};
+use common_events::picking::PickShorted;
 use common_events::EventEnvelope;
 use common_outbox::{OutboxError, UnitOfWork};
 use futures_util::TryStreamExt;
@@ -49,6 +57,23 @@ pub struct AllocationRequest {
     pub allocation: Option<Vec<AllocatedLine>>,
 }
 
+/// Units short at pick, to be reserved again for their order. `_id` is the short's id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Replacement {
+    #[serde(rename = "_id")]
+    pub replacement_id: String,
+    pub order_id: String,
+    pub sku: u64,
+    pub quantity: u32,
+    pub status: RequestStatus,
+    /// The bin the units were missing from.
+    pub short_bin_id: String,
+    pub requested_at: DateTime,
+    pub correlation_id: String,
+    pub allocated_at: Option<DateTime>,
+    pub bins: Option<Vec<BinAllocation>>,
+}
+
 pub enum Outcome {
     Allocated(Vec<AllocatedLine>),
     Short(Vec<Shortage>),
@@ -62,9 +87,6 @@ pub enum AllocationError {
     Bson(#[from] mongodb::bson::ser::Error),
     #[error("MongoDB error: {0}")]
     Mongo(#[from] mongodb::error::Error),
-    /// Bin balances don't add up to the SKU balance. Shouldn't happen; aborts the transaction.
-    #[error("bin stock for sku {0} doesn't cover its SKU balance")]
-    Inconsistent(u64),
 }
 
 /// One line per SKU, quantities summed.
@@ -86,6 +108,15 @@ pub struct Allocator {
     bin_stock: Collection<Document>,
 }
 
+/// A bin with stock of a SKU free to reserve.
+#[derive(Deserialize)]
+struct Candidate {
+    #[serde(rename = "_id")]
+    id: String,
+    bin_id: String,
+    available: i64,
+}
+
 impl Allocator {
     pub fn new(db: &mongodb::Database) -> Self {
         Self {
@@ -95,35 +126,37 @@ impl Allocator {
     }
 
     /// Reserve every line, or nothing. Checks all lines before changing anything, so a
-    /// shortfall leaves the transaction untouched.
+    /// shortfall leaves the transaction untouched. Never reserves in `exclude` or in bins on
+    /// hold.
     pub async fn try_allocate(
         &self,
         session: &mut ClientSession,
         lines: &[OrderLine],
+        exclude: &[String],
     ) -> Result<Outcome, AllocationError> {
         let mut shortages = Vec::new();
+        let mut plans = Vec::with_capacity(lines.len());
         for line in lines {
-            let available = self
-                .sku_stock
-                .find_one(doc! { "_id": line.sku as i64 })
-                .session(&mut *session)
-                .await?
-                .map_or(0, |s| s.on_hand - s.reserved);
+            let candidates = self.candidates(session, line.sku, exclude).await?;
+            let available: i64 = candidates.iter().map(|c| c.available).sum();
             if available < i64::from(line.quantity) {
                 shortages.push(Shortage {
                     sku: line.sku,
                     requested: line.quantity,
-                    available: available.max(0),
+                    available,
                 });
             }
+            plans.push(candidates);
         }
         if !shortages.is_empty() {
             return Ok(Outcome::Short(shortages));
         }
 
         let mut allocated = Vec::with_capacity(lines.len());
-        for line in lines {
-            let bins = self.reserve_bins(session, line).await?;
+        for (line, candidates) in lines.iter().zip(plans) {
+            let bins = self.reserve_bins(session, line, candidates).await?;
+            // Every allocation of this SKU writes here, so two racing for the same stock
+            // conflict and one is retried.
             self.sku_stock
                 .update_one(
                     doc! { "_id": line.sku as i64 },
@@ -140,17 +173,22 @@ impl Allocator {
         Ok(Outcome::Allocated(allocated))
     }
 
-    /// Reserve a line's units in bins, fullest-available first, so an order is picked from as
+    /// Bins with stock of `sku` free to reserve, fullest first, so an order is picked from as
     /// few locations as possible.
-    async fn reserve_bins(
+    async fn candidates(
         &self,
         session: &mut ClientSession,
-        line: &OrderLine,
-    ) -> Result<Vec<BinAllocation>, AllocationError> {
+        sku: u64,
+        exclude: &[String],
+    ) -> Result<Vec<Candidate>, AllocationError> {
         let mut cursor = self
             .bin_stock
             .aggregate([
-                doc! { "$match": { "sku": line.sku as i64 } },
+                doc! { "$match": {
+                    "sku": sku as i64,
+                    "bin_id": { "$nin": exclude },
+                    "holds": { "$not": { "$gt": 0 } },
+                } },
                 doc! { "$addFields": {
                     "available": { "$subtract": ["$on_hand", { "$ifNull": ["$reserved", 0] }] }
                 } },
@@ -159,42 +197,38 @@ impl Allocator {
             ])
             .session(&mut *session)
             .await?;
-
-        #[derive(Deserialize)]
-        struct Candidate {
-            #[serde(rename = "_id")]
-            id: String,
-            bin_id: String,
-            available: i64,
+        let mut found = Vec::new();
+        while let Some(document) = cursor.next(&mut *session).await.transpose()? {
+            found.push(from_document(document).map_err(mongodb::error::Error::from)?);
         }
+        Ok(found)
+    }
 
+    async fn reserve_bins(
+        &self,
+        session: &mut ClientSession,
+        line: &OrderLine,
+        candidates: Vec<Candidate>,
+    ) -> Result<Vec<BinAllocation>, AllocationError> {
         let mut remaining = i64::from(line.quantity);
-        let mut picks = Vec::new();
-        while remaining > 0 {
-            let Some(document) = cursor.next(&mut *session).await.transpose()? else {
+        let mut bins = Vec::new();
+        for candidate in candidates {
+            if remaining == 0 {
                 break;
-            };
-            let candidate: Candidate =
-                from_document(document).map_err(mongodb::error::Error::from)?;
+            }
             let take = remaining.min(candidate.available);
-            picks.push((candidate.id, candidate.bin_id, take));
-            remaining -= take;
-        }
-        drop(cursor);
-        if remaining > 0 {
-            return Err(AllocationError::Inconsistent(line.sku));
-        }
-
-        let mut bins = Vec::with_capacity(picks.len());
-        for (id, bin_id, take) in picks {
             self.bin_stock
-                .update_one(doc! { "_id": id }, doc! { "$inc": { "reserved": take } })
+                .update_one(
+                    doc! { "_id": &candidate.id },
+                    doc! { "$inc": { "reserved": take } },
+                )
                 .session(&mut *session)
                 .await?;
             bins.push(BinAllocation {
-                bin_id,
+                bin_id: candidate.bin_id,
                 quantity: take as u32,
             });
+            remaining -= take;
         }
         Ok(bins)
     }
@@ -208,6 +242,7 @@ const RETRY_BATCH: i64 = 25;
 #[derive(Clone)]
 pub struct Allocations {
     requests: Collection<AllocationRequest>,
+    replacements: Collection<Replacement>,
     allocator: Allocator,
 }
 
@@ -215,6 +250,7 @@ impl Allocations {
     pub fn new(db: &mongodb::Database) -> Self {
         Self {
             requests: db.collection("allocations"),
+            replacements: db.collection("replacements"),
             allocator: Allocator::new(db),
         }
     }
@@ -239,7 +275,10 @@ impl Allocations {
         }
 
         let lines = merge_lines(&order.lines);
-        let outcome = self.allocator.try_allocate(uow.session(), &lines).await?;
+        let outcome = self
+            .allocator
+            .try_allocate(uow.session(), &lines, &[])
+            .await?;
         let mut request = AllocationRequest {
             order_id: order.order_id.clone(),
             status: RequestStatus::Pending,
@@ -286,11 +325,24 @@ impl Allocations {
         Ok(Some(status))
     }
 
-    /// Stock of `sku` has just gone up: retry backorders that include it, oldest first, within
-    /// the caller's transaction. Returns the ids of the orders that are now allocated.
+    /// Stock of `sku` has just become available (stowed, or a count released or found it):
+    /// retry what's waiting for it, within the caller's transaction. Replacements go first,
+    /// since their orders are already part picked; then backorders, oldest first. Returns the
+    /// ids of the orders that got stock.
     ///
     /// An older order that still can't be filled doesn't block a newer, smaller one.
     pub async fn retry_backorders<C>(
+        &self,
+        uow: &mut UnitOfWork,
+        sku: u64,
+        cause: &EventEnvelope<C>,
+    ) -> Result<Vec<String>, AllocationError> {
+        let mut filled = self.retry_replacements(uow, sku, cause).await?;
+        filled.extend(self.retry_orders(uow, sku, cause).await?);
+        Ok(filled)
+    }
+
+    async fn retry_orders<C>(
         &self,
         uow: &mut UnitOfWork,
         sku: u64,
@@ -311,7 +363,7 @@ impl Allocations {
         for request in waiting {
             let Outcome::Allocated(allocated) = self
                 .allocator
-                .try_allocate(uow.session(), &request.lines)
+                .try_allocate(uow.session(), &request.lines, &[])
                 .await?
             else {
                 continue;
@@ -341,6 +393,160 @@ impl Allocations {
             allocated_orders.push(request.order_id);
         }
         Ok(allocated_orders)
+    }
+
+    /// Units were short at pick. Release their reservation in the short bin and reserve them
+    /// again elsewhere, publishing `ReplacementAllocated`, or `ReplacementBackordered` if
+    /// there's no stock to be had. Returns `None` if this short has already been handled.
+    pub async fn replace(
+        &self,
+        uow: &mut UnitOfWork,
+        incoming: &EventEnvelope<PickShorted>,
+    ) -> Result<Option<RequestStatus>, AllocationError> {
+        let short = &incoming.payload;
+        if self
+            .replacements
+            .find_one(doc! { "_id": &short.short_id })
+            .session(uow.session())
+            .await?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let missing = i64::from(short.missing());
+        self.allocator
+            .bin_stock
+            .update_one(
+                doc! { "_id": crate::model::BinStock::key(short.sku, &short.bin_id) },
+                doc! { "$inc": { "reserved": -missing } },
+            )
+            .session(uow.session())
+            .await?;
+        self.allocator
+            .sku_stock
+            .update_one(
+                doc! { "_id": short.sku as i64 },
+                doc! { "$inc": { "reserved": -missing } },
+            )
+            .session(uow.session())
+            .await?;
+
+        let mut replacement = Replacement {
+            replacement_id: short.short_id.clone(),
+            order_id: short.order_id.clone(),
+            sku: short.sku,
+            quantity: short.missing(),
+            status: RequestStatus::Pending,
+            short_bin_id: short.bin_id.clone(),
+            requested_at: DateTime::from_millis(short.reported_at.timestamp_millis()),
+            correlation_id: incoming.correlation_id.clone(),
+            allocated_at: None,
+            bins: None,
+        };
+        // Whatever the books say, the short bin is the one place we know the units aren't.
+        let exclude = [short.bin_id.clone()];
+        self.allocate_replacement(uow, &mut replacement, &exclude, incoming, true)
+            .await?;
+        let status = replacement.status;
+        self.replacements
+            .insert_one(replacement)
+            .session(uow.session())
+            .await?;
+        Ok(Some(status))
+    }
+
+    /// Try to reserve a replacement's units, updating `replacement` and publishing the outcome.
+    /// A retry that still finds nothing publishes nothing (the order already knows it's waiting).
+    async fn allocate_replacement<C>(
+        &self,
+        uow: &mut UnitOfWork,
+        replacement: &mut Replacement,
+        exclude: &[String],
+        cause: &EventEnvelope<C>,
+        first_attempt: bool,
+    ) -> Result<(), AllocationError> {
+        let line = OrderLine {
+            sku: replacement.sku,
+            quantity: replacement.quantity,
+        };
+        let outcome = self
+            .allocator
+            .try_allocate(uow.session(), &[line], exclude)
+            .await?;
+        let now = Utc::now();
+        match outcome {
+            Outcome::Allocated(mut lines) => {
+                let bins = lines.pop().map(|l| l.bins).unwrap_or_default();
+                replacement.status = RequestStatus::Allocated;
+                replacement.allocated_at = Some(DateTime::from_millis(now.timestamp_millis()));
+                replacement.bins = Some(bins.clone());
+                let mut event = EventEnvelope::new(ReplacementAllocated {
+                    replacement_id: replacement.replacement_id.clone(),
+                    order_id: replacement.order_id.clone(),
+                    sku: replacement.sku,
+                    quantity: replacement.quantity,
+                    bins,
+                    allocated_at: now,
+                });
+                event.correlation_id = replacement.correlation_id.clone();
+                event.causation_id = Some(cause.event_id.clone());
+                uow.publish(&event).await?;
+            }
+            Outcome::Short(shortages) if first_attempt => {
+                let mut event = EventEnvelope::new(ReplacementBackordered {
+                    replacement_id: replacement.replacement_id.clone(),
+                    order_id: replacement.order_id.clone(),
+                    sku: replacement.sku,
+                    quantity: replacement.quantity,
+                    available: shortages.first().map_or(0, |s| s.available),
+                    backordered_at: now,
+                });
+                event.correlation_id = replacement.correlation_id.clone();
+                event.causation_id = Some(cause.event_id.clone());
+                uow.publish(&event).await?;
+            }
+            Outcome::Short(_) => {}
+        }
+        Ok(())
+    }
+
+    async fn retry_replacements<C>(
+        &self,
+        uow: &mut UnitOfWork,
+        sku: u64,
+        cause: &EventEnvelope<C>,
+    ) -> Result<Vec<String>, AllocationError> {
+        let waiting: Vec<Replacement> = self
+            .replacements
+            .find(doc! { "status": to_bson(&RequestStatus::Pending)?, "sku": sku as i64 })
+            .sort(doc! { "requested_at": 1 })
+            .limit(RETRY_BATCH)
+            .session(uow.session())
+            .await?
+            .stream(uow.session())
+            .try_collect()
+            .await?;
+        let mut filled = Vec::new();
+        for mut replacement in waiting {
+            self.allocate_replacement(uow, &mut replacement, &[], cause, false)
+                .await?;
+            if replacement.status != RequestStatus::Allocated {
+                continue;
+            }
+            self.replacements
+                .update_one(
+                    doc! { "_id": &replacement.replacement_id },
+                    doc! { "$set": {
+                        "status": to_bson(&RequestStatus::Allocated)?,
+                        "allocated_at": replacement.allocated_at,
+                        "bins": to_bson(&replacement.bins)?,
+                    } },
+                )
+                .session(uow.session())
+                .await?;
+            filled.push(replacement.order_id);
+        }
+        Ok(filled)
     }
 }
 

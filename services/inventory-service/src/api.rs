@@ -1,6 +1,6 @@
 //! Read-only HTTP API for dashboards: stock levels, recent movements and backorders.
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use common_outbox::{Outbox, OutboxStats};
@@ -10,7 +10,7 @@ use mongodb::bson::{doc, Document};
 use mongodb::Database;
 use serde::Serialize;
 
-use crate::allocation::AllocationRequest;
+use crate::allocation::{AllocationRequest, Replacement};
 use crate::model::{LedgerEntry, SkuStock};
 
 pub fn routes(db: Database) -> Router {
@@ -20,6 +20,8 @@ pub fn routes(db: Database) -> Router {
         .route("/api/stock", get(stock))
         .route("/api/movements/recent", get(movements))
         .route("/api/backorders", get(backorders))
+        .route("/api/replacements", get(replacements))
+        .route("/api/bins/{bin_id}/stock", get(bin_stock))
         .with_state(db)
 }
 
@@ -35,6 +37,10 @@ struct Summary {
     bins_occupied: u64,
     movements_last_minute: u64,
     backordered_orders: u64,
+    /// Bin/SKU pairs held for a count.
+    bins_on_hold: u64,
+    /// Short-picked units with no stock yet to reserve again.
+    replacements_waiting: u64,
 }
 
 async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
@@ -80,6 +86,14 @@ async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
             .await?,
         backordered_orders: db
             .collection::<Document>("allocations")
+            .count_documents(doc! { "status": "pending" })
+            .await?,
+        bins_on_hold: db
+            .collection::<Document>("bin_stock")
+            .count_documents(doc! { "holds": { "$gt": 0 } })
+            .await?,
+        replacements_waiting: db
+            .collection::<Document>("replacements")
             .count_documents(doc! { "status": "pending" })
             .await?,
     }))
@@ -226,6 +240,81 @@ async fn backorders(
                     })
                     .collect(),
                 placed_at: iso(r.placed_at),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize)]
+struct ReplacementRow {
+    replacement_id: String,
+    order_id: String,
+    sku: u64,
+    quantity: u32,
+    short_bin_id: String,
+    requested_at: String,
+}
+
+/// Short-picked units waiting for stock, oldest first.
+async fn replacements(
+    State(db): State<Database>,
+    Query(params): Query<ListParams>,
+) -> ApiResult<Vec<ReplacementRow>> {
+    let waiting: Vec<Replacement> = db
+        .collection::<Replacement>("replacements")
+        .find(doc! { "status": "pending" })
+        .sort(doc! { "requested_at": 1 })
+        .limit(params.limit(50))
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(
+        waiting
+            .into_iter()
+            .map(|r| ReplacementRow {
+                replacement_id: r.replacement_id,
+                order_id: r.order_id,
+                sku: r.sku,
+                quantity: r.quantity,
+                short_bin_id: r.short_bin_id,
+                requested_at: iso(r.requested_at),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize)]
+struct BinStockRow {
+    sku: u64,
+    on_hand: i64,
+    reserved: i64,
+    holds: i64,
+}
+
+/// What the books say is in one bin.
+async fn bin_stock(
+    State(db): State<Database>,
+    Path(bin_id): Path<String>,
+) -> ApiResult<Vec<BinStockRow>> {
+    let rows: Vec<Document> = db
+        .collection::<Document>("bin_stock")
+        .find(doc! { "bin_id": &bin_id })
+        .sort(doc! { "sku": 1 })
+        .await?
+        .try_collect()
+        .await?;
+    let number = |d: &Document, field: &str| {
+        d.get_i64(field)
+            .or_else(|_| d.get_i32(field).map(i64::from))
+            .unwrap_or(0)
+    };
+    Ok(Json(
+        rows.iter()
+            .map(|d| BinStockRow {
+                sku: number(d, "sku") as u64,
+                on_hand: number(d, "on_hand"),
+                reserved: number(d, "reserved"),
+                holds: number(d, "holds"),
             })
             .collect(),
     ))

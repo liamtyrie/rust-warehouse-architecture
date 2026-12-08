@@ -74,6 +74,9 @@ services:
   pick-service:
     replicas: 1
     healthPort: 8097
+  icqa-service:
+    replicas: 1
+    healthPort: 8098
 
 # Dashboard backend, which also serves the dashboard. Reach it with
 #   kubectl -n warehouse port-forward svc/warehouse-api 8090  →  http://localhost:8090
@@ -121,6 +124,9 @@ pickSimulator:
   pickSecs: 1.0       # average time per pick, walking included
   ordersPerList: 8    # totes on each picker's cart
   idleExitSecs: 120   # go home after this long with nothing to pick (0 = never)
+  shortRate: 0.03     # share of picks where the bin holds fewer units than the books say
+  counters: 1         # ICQA counters counting the bins those shorts flag
+  countSecs: 3.0      # average time per count, walking included
 
 podSecurityContext:
   runAsNonRoot: true

@@ -12,7 +12,7 @@ export interface Overview {
 export type ServiceState = "ready" | "not ready" | "starting" | "stopping" | "unreachable"
 
 export interface ServiceStatus {
-  name: string // "catalog-service" | "inbound-relay" | "stow-service" | "inventory-service" | "problem-solve-service" | "order-service"
+  name: string // "catalog-service" | "inbound-relay" | "stow-service" | "inventory-service" | "problem-solve-service" | "order-service" | "pick-service" | "icqa-service"
   status: ServiceState
   /** Dependency checks from the service's /readyz (empty when unreachable). */
   checks: Record<string, { ok: boolean; detail: string; age_ms: number | null }>
@@ -89,6 +89,10 @@ export interface StockSummary {
   /** Units promised to allocated orders but not yet picked. */
   reserved_units: number
   backordered_orders: number
+  /** Bin/SKU pairs held while a count is open (nothing new is allocated from them). */
+  bins_on_hold: number
+  /** Short-picked units with no stock anywhere to re-reserve. */
+  replacements_waiting: number
 }
 
 // GET /api/services/inventory-service/stock?q=<sku prefix>&limit=50   (sorted by on_hand desc)
@@ -101,6 +105,7 @@ export interface SkuStock {
 }
 
 // GET /api/services/inventory-service/movements/recent?limit=20
+//   reason "adjustment": a count corrected the books (delta can be + or -).
 export interface Movement {
   movement_id: string
   sku: number
@@ -109,6 +114,28 @@ export interface Movement {
   reason: "stow" | "pick" | "adjustment"
   sku_on_hand_after: number
   occurred_at: string
+}
+
+// GET /api/services/inventory-service/replacements?limit=50   (waiting ones, oldest first)
+/** Short-picked units waiting for stock somewhere to re-reserve them for the order. */
+export interface WaitingReplacement {
+  replacement_id: string
+  order_id: string
+  sku: number
+  quantity: number
+  /** The bin the units were short in. */
+  short_bin_id: string
+  requested_at: string
+}
+
+// GET /api/services/inventory-service/bins/{bin_id}/stock
+//   Never shown on the count station: counts are blind.
+export interface BinStockRow {
+  sku: number
+  on_hand: number
+  reserved: number
+  /** > 0 while a count is open for this bin + SKU. */
+  holds: number
 }
 
 // GET /api/services/inbound-relay/receipts/summary
@@ -225,6 +252,17 @@ export interface Shortage {
   available: number
 }
 
+/** Units re-reserved elsewhere after a short pick. */
+export interface OrderReplacement {
+  replacement_id: string
+  sku: number
+  quantity: number
+  /** "backordered" = no stock anywhere yet; "allocated" = re-reserved in `bins`. */
+  status: "allocated" | "backordered"
+  bins: BinAllocation[] | null
+  updated_at: string
+}
+
 // GET /api/services/order-service/orders?status=<OrderStatus>&limit=50   (newest first; no status = all)
 // GET /api/services/order-service/orders/{order_id}
 export interface Order {
@@ -242,6 +280,11 @@ export interface Order {
   picker_id: string | null
   tote_id: string | null
   picked_at: string | null
+  /** Every tote the order was picked into (usually 1; 2+ after a short pick). */
+  totes: string[]
+  /** Re-picks for short-picked units, oldest first; empty if no short picks.
+   *  (An order with a short pick stays "picking" until it's done.) */
+  replacements: OrderReplacement[]
 }
 
 // GET /api/services/order-service/orders/summary
@@ -265,7 +308,7 @@ export interface Backorder {
 // Service: "pick-service" (port 8097).
 
 export type PickListStatus = "active" | "completed"
-export type PickTaskStatus = "assigned" | "picked"
+export type PickTaskStatus = "assigned" | "picked" | "short"
 
 export interface PickTask {
   task_id: string
@@ -274,8 +317,13 @@ export interface PickTask {
   tote_id: string
   sku: number
   bin_id: string
+  /** Units the pick asked for. */
   quantity: number
   status: PickTaskStatus
+  /** Units actually found and picked, on short picks only (0..quantity-1); null otherwise. */
+  found: number | null
+  /** Set when this task re-picks units that were short somewhere else. */
+  replacement_id: string | null
   picked_at: string | null
   /** Position in the walk: tasks are already sorted by this. */
   sequence: number
@@ -285,8 +333,10 @@ export interface PickListOrder {
   order_id: string
   tote_id: string
   tasks: number
+  /** Tasks closed on this list, picked or short. */
   tasks_picked: number
   units: number
+  units_short: number
 }
 
 // GET  /api/services/pick-service/pick-lists?status=active|completed&limit=50
@@ -298,9 +348,13 @@ export interface PickList {
   status: PickListStatus
   orders: PickListOrder[]
   tasks_total: number
+  /** Closed tasks, picked or short. */
   tasks_picked: number
+  tasks_short: number
   units_total: number
+  /** Units actually in totes. */
   units_picked: number
+  units_short: number
   created_at: string
   completed_at: string | null
   tasks: PickTask[]
@@ -312,11 +366,14 @@ export interface PickList {
 //   → 400 { error } (missing picker_id)
 //
 // POST /api/services/pick-service/pick-lists/{pick_list_id}/picks   body: { task_id: string, quantity: number }
-//   quantity must equal the task's quantity (short picks come later: 422 { error } otherwise)
-//   → 200 PickResult | 404 unknown task/list | 409 already picked
+//   quantity == task quantity → normal pick; quantity < task quantity → SHORT pick (0 = bin empty).
+//   quantity > task quantity → 422 { error }
+//   → 200 PickResult | 404 unknown task/list | 409 already picked/short
 export interface PickResult {
   task: PickTask
-  /** True if this pick finished its order (the tote is complete). */
+  /** True if this was a short pick. */
+  short: boolean
+  /** True if the order is now completely picked (all totes). */
   order_complete: boolean
   /** True if this pick finished the whole list. */
   list_complete: boolean
@@ -334,6 +391,12 @@ export interface PickingSummary {
   orders_picked_last_minute: number
   /** Age of the oldest order waiting for a pick list; null if none. */
   oldest_waiting_secs: number | null
+  /** Orders with a short pick whose replacement isn't allocated yet. */
+  short_orders: number
+  /** Of those, how many have no stock anywhere (replacement backordered). */
+  awaiting_stock: number
+  shorts_last_hour: number
+  units_short_last_hour: number
 }
 
 // GET /api/services/pick-service/picks/recent?limit=20   (most recent first)
@@ -346,5 +409,66 @@ export interface RecentPick {
   sku: number
   bin_id: string
   quantity: number
+  status: "picked" | "short"
+  /** Units found, on short picks only. */
+  found: number | null
   picked_at: string
+}
+
+// ── ICQA (inventory counts) ────────────────────────────────────────────────────────────────
+// Service: "icqa-service" (port 8098). A short pick opens a count for that bin + SKU; inventory
+// holds the bin until a counter counts it BLIND (the count station never shows the expected
+// quantity), then corrects its books to the count and releases the hold.
+
+export type CountStatus = "open" | "assigned" | "completed"
+
+export interface CountTask {
+  count_id: string
+  sku: number
+  bin_id: string
+  /** Why the count was raised. Only "short_pick" today. */
+  reason: "short_pick"
+  status: CountStatus
+  /** Short picks this count covers (a second short in the same bin joins the open count). */
+  shorts: number
+  units_short: number
+  created_at: string
+  counter_id: string | null
+  assigned_at: string | null
+  /** What the counter found. */
+  counted: number | null
+  counted_at: string | null
+  /** Filled in a moment after the count, once inventory has applied it. */
+  books_before: number | null
+  /** counted - books_before: negative = units lost, positive = units found. */
+  variance: number | null
+  adjusted_at: string | null
+}
+
+// GET  /api/services/icqa-service/counts?status=open|assigned|completed&limit=50
+//      open/assigned: oldest first; completed: most recently counted first.
+//      No status → open and assigned together, oldest first.
+// GET  /api/services/icqa-service/counts/{count_id}   → CountTask | 404
+//
+// POST /api/services/icqa-service/counts/claim   body: { counter_id: string }
+//      → 201 CountTask (new) | 200 CountTask (counter's assigned one, resumed) | 204 nothing open
+//      → 400 { error }
+//
+// POST /api/services/icqa-service/counts/{count_id}/submit   body: { counter_id: string, counted: number }
+//      counted: integer 0..100000
+//      → 200 CountTask (completed; books_before/variance null until inventory applies it)
+//      → 400 | 404 | 409 { error } already counted
+
+// GET /api/services/icqa-service/icqa/summary
+export interface IcqaSummary {
+  open: number
+  assigned: number
+  completed_last_hour: number
+  /** Completed counts in the last hour that found a difference. */
+  variances_last_hour: number
+  units_adjusted_down_last_hour: number
+  units_adjusted_up_last_hour: number
+  /** Share of last hour's applied counts with no variance (0..1); null if none. */
+  accuracy_last_hour: number | null
+  oldest_open_secs: number | null
 }

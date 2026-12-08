@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
   Boxes,
+  Calculator,
+  ClipboardCheck,
   ClipboardList,
   Hand,
   LayoutDashboard,
@@ -49,6 +51,8 @@ const icons = {
   orders: ShoppingCart,
   picking: Hand,
   'picking-station': ScanLine,
+  icqa: ClipboardCheck,
+  'icqa-station': Calculator,
   catalog: ClipboardList,
   kafka: Network,
 } as const

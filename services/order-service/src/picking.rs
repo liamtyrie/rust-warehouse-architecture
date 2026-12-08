@@ -35,6 +35,7 @@ impl MessageHandler for PickingHandler {
                         "status": advance_to("picking"),
                         "picker_id": { "$literal": &e.picker_id },
                         "tote_id": { "$literal": &e.tote_id },
+                        "totes": { "$setUnion": [{ "$ifNull": ["$totes", []] }, [{ "$literal": &e.tote_id }]] },
                         "updated_at": DateTime::now(),
                     } }],
                 )
@@ -48,6 +49,11 @@ impl MessageHandler for PickingHandler {
                         "status": advance_to("picked"),
                         "picker_id": { "$literal": &e.picker_id },
                         "tote_id": { "$literal": &e.tote_id },
+                        "totes": { "$setUnion": [
+                            { "$ifNull": ["$totes", []] },
+                            { "$literal": &e.totes },
+                            [{ "$literal": &e.tote_id }],
+                        ] },
                         "picked_at": DateTime::from_millis(e.picked_at.timestamp_millis()),
                         "updated_at": DateTime::now(),
                     } }],

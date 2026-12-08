@@ -3,6 +3,9 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { computed, toValue } from 'vue'
 import { getFromService, getJson, postToService } from '@/api/client'
 import type {
+  CountStatus,
+  CountTask,
+  IcqaSummary,
   PickingSummary,
   PickList,
   PickListStatus,
@@ -24,6 +27,7 @@ import type {
   StockSummary,
   Storage,
   StowedItem,
+  WaitingReplacement,
 } from '@/api/types'
 
 // Polling (every 3 s) is configured once, in main.ts.
@@ -187,6 +191,14 @@ export function useBackorders(limit = 10) {
   })
 }
 
+/** Short-picked units waiting for stock to re-reserve them, oldest first. */
+export function useWaitingReplacements(limit = 50) {
+  return useQuery({
+    queryKey: ['inventory', 'replacements', limit],
+    queryFn: () => getFromService<WaitingReplacement[]>('inventory-service', 'replacements', { limit }),
+  })
+}
+
 const PICKING = 'pick-service'
 
 export function usePickingSummary() {
@@ -230,6 +242,7 @@ export function useClaimPickList() {
   })
 }
 
+/** Confirm a pick. A quantity below the task's is a short pick (0 = bin empty). */
 export function useConfirmPick() {
   const client = useQueryClient()
   return useMutation({
@@ -241,6 +254,59 @@ export function useConfirmPick() {
     onSettled: () => {
       client.invalidateQueries({ queryKey: ['picking'] })
       client.invalidateQueries({ queryKey: ['orders'] })
+      client.invalidateQueries({ queryKey: ['icqa'] })
+      client.invalidateQueries({ queryKey: ['inventory'] })
+    },
+  })
+}
+
+const ICQA = 'icqa-service'
+
+export function useIcqaSummary() {
+  return useQuery({
+    queryKey: ['icqa', 'summary'],
+    queryFn: () => getFromService<IcqaSummary>(ICQA, 'icqa/summary'),
+  })
+}
+
+/** Open/assigned oldest first; completed most recently counted first. No status = open and assigned. */
+export function useCounts(status?: CountStatus, limit = 50) {
+  return useQuery({
+    queryKey: ['icqa', 'counts', status ?? 'outstanding', limit],
+    queryFn: () => getFromService<CountTask[]>(ICQA, 'counts', { status, limit }),
+  })
+}
+
+/** One count. Pass a faster `refetchInterval` while waiting for inventory to apply it. */
+export function useCount(id: MaybeRefOrGetter<string | null>, refetchInterval?: MaybeRefOrGetter<number | false>) {
+  return useQuery({
+    queryKey: computed(() => ['icqa', 'count', toValue(id)]),
+    queryFn: () => getFromService<CountTask>(ICQA, `counts/${encodeURIComponent(toValue(id) ?? '')}`),
+    enabled: computed(() => toValue(id) != null),
+    refetchInterval: () => toValue(refetchInterval) ?? 3000,
+  })
+}
+
+/** Claim the oldest open count, or resume the counter's assigned one. Resolves to null when nothing is open. */
+export function useClaimCount() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: { counter_id: string }) => postToService<CountTask | null>(ICQA, 'counts/claim', request),
+    onSettled: () => client.invalidateQueries({ queryKey: ['icqa'] }),
+  })
+}
+
+export function useSubmitCount() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ countId, counterId, counted }: { countId: string; counterId: string; counted: number }) =>
+      postToService<CountTask>(ICQA, `counts/${encodeURIComponent(countId)}/submit`, {
+        counter_id: counterId,
+        counted,
+      }),
+    onSettled: () => {
+      client.invalidateQueries({ queryKey: ['icqa'] })
+      client.invalidateQueries({ queryKey: ['inventory'] })
     },
   })
 }

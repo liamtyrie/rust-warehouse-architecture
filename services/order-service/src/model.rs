@@ -1,4 +1,6 @@
-use common_events::inventory::{AllocatedLine, Shortage};
+use std::collections::BTreeMap;
+
+use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +50,30 @@ pub struct Order {
     pub tote_id: Option<String>,
     #[serde(default)]
     pub picked_at: Option<DateTime>,
+    /// Every tote the order has been picked into.
+    #[serde(default)]
+    pub totes: Vec<String>,
+    /// Units short at pick and reserved again, by replacement id.
+    #[serde(default)]
+    pub replacements: BTreeMap<String, OrderReplacement>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplacementStatus {
+    /// No stock anywhere yet.
+    Backordered,
+    Allocated,
+}
+
+/// Units of the order that were short at pick, and where they'll be picked from instead.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderReplacement {
+    pub sku: u64,
+    pub quantity: u32,
+    pub status: ReplacementStatus,
+    pub bins: Option<Vec<BinAllocation>>,
+    pub updated_at: DateTime,
 }
 
 /// Order's copy of the catalog: just enough to check a SKU exists and name it.

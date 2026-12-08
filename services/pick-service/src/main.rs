@@ -5,6 +5,9 @@
 //! - Pickers claim a pick list over HTTP: several whole orders, one tote each, sorted into one
 //!   walk. Each confirmed pick publishes `ItemPicked`; an order's last pick publishes
 //!   `OrderPicked`. Starting an order publishes `OrderPickingStarted`.
+//! - A short pick (fewer units in the bin than asked for) publishes `PickShorted`. When
+//!   inventory reserves the missing units elsewhere (`ReplacementAllocated`), they become new
+//!   tasks and the order goes back in the queue, to be finished in another tote.
 //!
 //! Subcommands: `setup` (indexes, topics; run once as a Job) and `run` (the default).
 //! Environment: `HEALTH_PORT` (default 8097), `WAREHOUSE_CONFIG` (layout, for the pick path),
@@ -67,7 +70,11 @@ async fn main() -> ExitCode {
 
 fn topics() -> Vec<TopicSpec> {
     topics::for_service(
-        &[topics::ITEM_PICKED, topics::ORDER_PICKING],
+        &[
+            topics::ITEM_PICKED,
+            topics::ORDER_PICKING,
+            topics::PICK_EXCEPTIONS,
+        ],
         &[topics::ORDER_ALLOCATIONS],
     )
 }
@@ -81,7 +88,10 @@ async fn setup() -> Result<(), BoxError> {
             IndexModel::builder()
                 .keys(doc! { "pick_list_id": 1, "sequence": 1 })
                 .build(),
-            IndexModel::builder().keys(doc! { "order_id": 1 }).build(),
+            // An order's pending tasks, when it's put on a list.
+            IndexModel::builder()
+                .keys(doc! { "order_id": 1, "status": 1 })
+                .build(),
             // Recent picks.
             IndexModel::builder()
                 .keys(doc! { "status": 1, "picked_at": -1 })
@@ -95,6 +105,9 @@ async fn setup() -> Result<(), BoxError> {
                 .keys(doc! { "status": 1, "allocated_at": 1 })
                 .build(),
             IndexModel::builder().keys(doc! { "picked_at": -1 }).build(),
+            IndexModel::builder()
+                .keys(doc! { "pending_replacements": 1 })
+                .build(),
         ])
         .await?;
     db.collection::<PickList>("pick_lists")

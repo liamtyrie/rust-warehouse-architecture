@@ -6,6 +6,8 @@
 //!   `OrderAllocated`, or `OrderBackordered` if there isn't enough. Backorders are retried when
 //!   their stock is stowed.
 //!
+//! - Takes picked units out of stock (`ItemPicked`), releasing their reservation.
+//!
 //! As with stow, the outbox relay runs in-process.
 //!
 //! Subcommands: `setup` (indexes and topics; run once as a Job) and `run` (the default).
@@ -26,13 +28,14 @@ use common_outbox::{Outbox, OutboxRelay, RelayConfig};
 use common_runtime::{
     checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
 };
-use handler::{InventoryHandler, OrderHandler};
+use handler::{InventoryHandler, OrderHandler, PickHandler};
 use model::{BinStock, LedgerEntry, SkuStock};
 use mongodb::{bson::doc, IndexModel};
 
 const DB_NAME: &str = "warehouse_inventory";
 const CONSUMER_GROUP: &str = "inventory-service";
 const ORDERS_CONSUMER_GROUP: &str = "inventory-service.orders";
+const PICKS_CONSUMER_GROUP: &str = "inventory-service.picks";
 const HEALTH_PORT: u16 = 8094;
 
 #[derive(Parser)]
@@ -69,7 +72,11 @@ async fn main() -> ExitCode {
 fn topics() -> Vec<TopicSpec> {
     topics::for_service(
         &[topics::STOCK_LEVEL_CHANGED, topics::ORDER_ALLOCATIONS],
-        &[topics::ITEM_STOWED, topics::ORDER_PLACED],
+        &[
+            topics::ITEM_STOWED,
+            topics::ORDER_PLACED,
+            topics::ITEM_PICKED,
+        ],
     )
 }
 
@@ -135,7 +142,14 @@ async fn run() -> Result<(), BoxError> {
         &kafka,
         topics::ORDER_PLACED,
         ORDERS_CONSUMER_GROUP,
-        Box::new(OrderHandler::new(outbox)),
+        Box::new(OrderHandler::new(outbox.clone())),
+        producer.clone(),
+    )?;
+    let picks = EventConsumer::new(
+        &kafka,
+        topics::ITEM_PICKED,
+        PICKS_CONSUMER_GROUP,
+        Box::new(PickHandler(InventoryHandler::new(outbox))),
         producer,
     )?;
 
@@ -168,6 +182,7 @@ async fn run() -> Result<(), BoxError> {
             ),
             Component::new("item-stowed consumer", consumer.start(&shutdown)),
             Component::new("order-placed consumer", orders.start(&shutdown)),
+            Component::new("item-picked consumer", picks.start(&shutdown)),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;
                 Ok::<_, BoxError>(())

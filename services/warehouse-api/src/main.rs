@@ -9,7 +9,7 @@
 //! - Everything else: the built dashboard from `STATIC_DIR`, if set (single origin, no CORS).
 //!
 //! Environment:
-//! - `SERVICES`: `name=url,...` (default: the local ports 8091–8096)
+//! - `SERVICES`: `name=url,...` (default: the local ports 8091–8097)
 //! - `STATIC_DIR`: built dashboard to serve (e.g. `client/dist`)
 //! - `HEALTH_PORT`: HTTP port (default 8090), plus the usual `KAFKA_BROKERS`, `LOG_FORMAT`
 
@@ -38,7 +38,8 @@ const DEFAULT_SERVICES: &str = "catalog-service=http://localhost:8091,\
     stow-service=http://localhost:8093,\
     inventory-service=http://localhost:8094,\
     problem-solve-service=http://localhost:8095,\
-    order-service=http://localhost:8096";
+    order-service=http://localhost:8096,\
+    pick-service=http://localhost:8097";
 
 #[derive(Clone)]
 pub struct AppState {

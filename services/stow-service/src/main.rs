@@ -19,6 +19,7 @@ mod bins;
 mod catalog;
 mod handler;
 mod model;
+mod picks;
 
 use std::process::ExitCode;
 
@@ -38,6 +39,7 @@ const DB_NAME: &str = "warehouse_stow";
 const CONSUMER_GROUP: &str = "stow-service";
 const CATALOG_CONSUMER_GROUP: &str = "stow-service.catalog";
 const RESTOW_CONSUMER_GROUP: &str = "stow-service.restow";
+const PICKS_CONSUMER_GROUP: &str = "stow-service.picks";
 const HEALTH_PORT: u16 = 8093;
 
 #[derive(Parser)]
@@ -79,6 +81,7 @@ fn topics() -> Vec<TopicSpec> {
             topics::ITEMS_RECEIVED,
             topics::PRODUCT_DETAILS_CHANGED,
             topics::PROBLEM_RESOLVED,
+            topics::ITEM_PICKED,
         ],
     )
 }
@@ -94,6 +97,15 @@ async fn setup() -> Result<(), BoxError> {
     outbox.ensure_indexes().await?;
 
     let handler = StowHandler::new(outbox);
+    // Before the layout sync, which would otherwise give old bins an empty `contents`.
+    let backfilled =
+        bins::backfill_contents(handler.bins(), &db.collection("stowed_items")).await?;
+    if backfilled > 0 {
+        tracing::info!(
+            bins = backfilled,
+            "Rebuilt per-SKU bin contents from stow history"
+        );
+    }
     let report = bins::sync_layout(handler.bins(), handler.bays(), &layout).await?;
     handler.bins().create_indexes(bins::indexes()).await?;
     db.collection::<model::StowedItem>("stowed_items")
@@ -139,7 +151,7 @@ async fn run() -> Result<(), BoxError> {
     // One producer (one connection) for the whole service. Clones share it: the relay
     // publishes ItemStowed through it, and both consumers dead-letter through it.
     let producer = EventProducer::new(&kafka)?;
-    let relay = OutboxRelay::new(outbox, producer.clone(), RelayConfig::default());
+    let relay = OutboxRelay::new(outbox.clone(), producer.clone(), RelayConfig::default());
     let consumer = EventConsumer::new(
         &kafka,
         topics::ITEMS_RECEIVED,
@@ -153,6 +165,14 @@ async fn run() -> Result<(), BoxError> {
         topics::PROBLEM_RESOLVED,
         RESTOW_CONSUMER_GROUP,
         Box::new(RestowHandler(handler)),
+        producer.clone(),
+    )?;
+    // Picked stock frees its bin space.
+    let picks_consumer = EventConsumer::new(
+        &kafka,
+        topics::ITEM_PICKED,
+        PICKS_CONSUMER_GROUP,
+        Box::new(picks::PickHandler::new(outbox.clone())),
         producer.clone(),
     )?;
     // Keeps the local product copy current. Separate consumer group, so catalog updates are
@@ -195,6 +215,7 @@ async fn run() -> Result<(), BoxError> {
             Component::new("items-received consumer", consumer.start(&shutdown)),
             Component::new("catalog consumer", catalog_consumer.start(&shutdown)),
             Component::new("restow consumer", restow_consumer.start(&shutdown)),
+            Component::new("picks consumer", picks_consumer.start(&shutdown)),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;
                 Ok::<_, BoxError>(())

@@ -71,6 +71,9 @@ services:
   order-service:
     replicas: 1
     healthPort: 8096
+  pick-service:
+    replicas: 1
+    healthPort: 8097
 
 # Dashboard backend, which also serves the dashboard. Reach it with
 #   kubectl -n warehouse port-forward svc/warehouse-api 8090  →  http://localhost:8090
@@ -109,6 +112,15 @@ orderSimulator:
   enabled: false
   orders: 500    # 0 = keep ordering until the Job is deleted
   rate: 10       # orders per second
+
+# A shift of simulated pickers working pick lists through pick-service. Enable to move
+# allocated orders on to picked.
+pickSimulator:
+  enabled: false
+  pickers: 4
+  pickSecs: 1.0       # average time per pick, walking included
+  ordersPerList: 8    # totes on each picker's cart
+  idleExitSecs: 120   # go home after this long with nothing to pick (0 = never)
 
 podSecurityContext:
   runAsNonRoot: true

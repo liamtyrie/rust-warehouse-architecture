@@ -3,6 +3,7 @@ use chrono::Utc;
 use common_events::{
     inventory::{MovementReason, StockLevelChanged},
     orders::OrderPlaced,
+    picking::ItemPicked,
     stow::ItemStowed,
     DomainEvent, EventEnvelope,
 };
@@ -257,6 +258,94 @@ impl MessageHandler for OrderHandler {
         // Write conflicts with stow (or another order for the same SKU) land here and are
         // retried; the loser re-reads the stock and decides again.
         self.on_order_placed(&incoming)
+            .await
+            .map_err(|e| KafkaError::Handler(e.to_string()))
+    }
+}
+
+/// Takes picked units out of stock (`ItemPicked`). They were reserved for the order, so the
+/// reservation is released in the same transaction as `on_hand` goes down.
+pub struct PickHandler(pub InventoryHandler);
+
+impl PickHandler {
+    async fn on_item_picked(
+        &self,
+        incoming: &EventEnvelope<ItemPicked>,
+    ) -> Result<(), InventoryError> {
+        let inventory = &self.0;
+        let Some(mut uow) = inventory.outbox.begin_for_event(incoming).await? else {
+            tracing::info!(
+                event_id = incoming.event_id,
+                "Already applied, skipping duplicate"
+            );
+            return Ok(());
+        };
+        let picked = &incoming.payload;
+        let units = i64::from(picked.quantity);
+        let change = inventory
+            .apply_movement(
+                &mut uow,
+                incoming,
+                picked.sku,
+                &picked.bin_id,
+                -units,
+                MovementReason::Pick,
+            )
+            .await?;
+        inventory
+            .bin_stock
+            .update_one(
+                doc! { "_id": BinStock::key(picked.sku, &picked.bin_id) },
+                doc! { "$inc": { "reserved": -units } },
+            )
+            .session(uow.session())
+            .await?;
+        inventory
+            .sku_stock
+            .update_one(
+                doc! { "_id": picked.sku as i64 },
+                doc! { "$inc": { "reserved": -units } },
+            )
+            .session(uow.session())
+            .await?;
+        uow.commit().await?;
+
+        if change.bin_on_hand < 0 {
+            // Picked more than the books said was there. Short picks will correct counts
+            // properly; until then, make it visible.
+            tracing::warn!(
+                sku = picked.sku,
+                bin_id = picked.bin_id,
+                bin_on_hand = change.bin_on_hand,
+                "Bin went negative"
+            );
+        }
+        tracing::info!(
+            order_id = picked.order_id,
+            sku = picked.sku,
+            bin_id = picked.bin_id,
+            quantity = picked.quantity,
+            bin_on_hand = change.bin_on_hand,
+            "Picked out of stock"
+        );
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MessageHandler for PickHandler {
+    async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
+        let incoming: EventEnvelope<ItemPicked> = serde_json::from_slice(payload)?;
+        if incoming.event_type != ItemPicked::EVENT_TYPE {
+            return Err(KafkaError::Rejected(format!(
+                "unexpected event type {}",
+                incoming.event_type
+            )));
+        }
+        if incoming.payload.quantity == 0 {
+            return Err(KafkaError::Rejected("picked quantity is zero".into()));
+        }
+        self.on_item_picked(&incoming)
             .await
             .map_err(|e| KafkaError::Handler(e.to_string()))
     }

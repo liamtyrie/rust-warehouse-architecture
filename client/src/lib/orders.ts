@@ -4,12 +4,16 @@ export const orderStatusLabel: Record<OrderStatus, string> = {
   placed: 'Placed',
   backordered: 'Backordered',
   allocated: 'Allocated',
+  picking: 'Picking',
+  picked: 'Picked',
 }
 
 export const orderStatusTone: Record<OrderStatus, string> = {
   placed: '',
   backordered: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
   allocated: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+  picking: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+  picked: 'bg-teal-500/20 text-teal-700 dark:text-teal-300',
 }
 
 export const shortId = (id: string) => id.slice(0, 8)

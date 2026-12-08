@@ -23,10 +23,12 @@ use crate::model::{Order, OrderLine, OrderStatus, ProductName};
 
 const MAX_LINES: usize = 50;
 const MAX_QUANTITY: u32 = 1_000;
-const STATUSES: [OrderStatus; 3] = [
+const STATUSES: [OrderStatus; 5] = [
     OrderStatus::Placed,
     OrderStatus::Backordered,
     OrderStatus::Allocated,
+    OrderStatus::Picking,
+    OrderStatus::Picked,
 ];
 
 pub fn routes(outbox: Outbox) -> Router {
@@ -68,6 +70,9 @@ struct OrderRow {
     allocation: Option<Vec<AllocatedLine>>,
     allocated_at: Option<String>,
     shortages: Option<Vec<Shortage>>,
+    picker_id: Option<String>,
+    tote_id: Option<String>,
+    picked_at: Option<String>,
 }
 
 impl From<Order> for OrderRow {
@@ -81,6 +86,9 @@ impl From<Order> for OrderRow {
             allocation: o.allocation,
             allocated_at: o.allocated_at.map(iso),
             shortages: o.shortages,
+            picker_id: o.picker_id,
+            tote_id: o.tote_id,
+            picked_at: o.picked_at.map(iso),
         }
     }
 }
@@ -314,6 +322,9 @@ async fn try_place(
         shortages: None,
         correlation_id: event.correlation_id.clone(),
         updated_at: now,
+        picker_id: None,
+        tote_id: None,
+        picked_at: None,
     };
 
     let mut uow = outbox.begin().await?;
@@ -348,6 +359,9 @@ mod tests {
     #[test]
     fn status_wire_names() {
         let names: Vec<String> = STATUSES.iter().map(name).collect();
-        assert_eq!(names, ["placed", "backordered", "allocated"]);
+        assert_eq!(
+            names,
+            ["placed", "backordered", "allocated", "picking", "picked"]
+        );
     }
 }

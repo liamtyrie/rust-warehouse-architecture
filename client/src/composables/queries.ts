@@ -3,6 +3,11 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { computed, toValue } from 'vue'
 import { getFromService, getJson, postToService } from '@/api/client'
 import type {
+  PickingSummary,
+  PickList,
+  PickListStatus,
+  PickResult,
+  RecentPick,
   Backorder,
   Movement,
   Order,
@@ -179,5 +184,63 @@ export function useBackorders(limit = 10) {
   return useQuery({
     queryKey: ['inventory', 'backorders', limit],
     queryFn: () => getFromService<Backorder[]>('inventory-service', 'backorders', { limit }),
+  })
+}
+
+const PICKING = 'pick-service'
+
+export function usePickingSummary() {
+  return useQuery({
+    queryKey: ['picking', 'summary'],
+    queryFn: () => getFromService<PickingSummary>(PICKING, 'picking/summary'),
+  })
+}
+
+/** Active lists oldest first; completed lists most recently completed first (no tasks). */
+export function usePickLists(status: PickListStatus, limit = 50) {
+  return useQuery({
+    queryKey: ['picking', 'lists', status, limit],
+    queryFn: () => getFromService<PickList[]>(PICKING, 'pick-lists', { status, limit }),
+  })
+}
+
+export function useRecentPicks(limit = 20) {
+  return useQuery({
+    queryKey: ['picking', 'recent', limit],
+    queryFn: () => getFromService<RecentPick[]>(PICKING, 'picks/recent', { limit }),
+  })
+}
+
+/** One pick list with its tasks in walk order. */
+export function usePickList(id: MaybeRefOrGetter<string | null>) {
+  return useQuery({
+    queryKey: computed(() => ['picking', 'list', toValue(id)]),
+    queryFn: () => getFromService<PickList>(PICKING, `pick-lists/${encodeURIComponent(toValue(id) ?? '')}`),
+    enabled: computed(() => toValue(id) != null),
+  })
+}
+
+/** Claim a new pick list, or resume the picker's active one. Resolves to null when nothing is waiting. */
+export function useClaimPickList() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: { picker_id: string; max_orders?: number }) =>
+      postToService<PickList | null>(PICKING, 'pick-lists', request),
+    onSettled: () => client.invalidateQueries({ queryKey: ['picking'] }),
+  })
+}
+
+export function useConfirmPick() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ pickListId, taskId, quantity }: { pickListId: string; taskId: string; quantity: number }) =>
+      postToService<PickResult>(PICKING, `pick-lists/${encodeURIComponent(pickListId)}/picks`, {
+        task_id: taskId,
+        quantity,
+      }),
+    onSettled: () => {
+      client.invalidateQueries({ queryKey: ['picking'] })
+      client.invalidateQueries({ queryKey: ['orders'] })
+    },
   })
 }

@@ -329,12 +329,13 @@ pub async fn allocate(
                     "used_volume_mm3": bin.used_volume_mm3,
                     "used_weight_g": bin.used_weight_g,
                 },
-                doc! {
-                    "$inc": {
+                {
+                    let mut inc = doc! {
                         "used_volume_mm3": item.volume_mm3 * take,
                         "used_weight_g": item.weight_g * take,
-                    },
-                    "$addToSet": { "skus": item.sku as i64 },
+                    };
+                    inc.insert(contents_key(item.sku), take);
+                    doc! { "$inc": inc, "$addToSet": { "skus": item.sku as i64 } }
                 },
             )
             .session(&mut *session)
@@ -430,4 +431,67 @@ pub fn indexes() -> Vec<IndexModel> {
             "spec.dimensions_sorted_mm.0": 1,
         })
         .build()]
+}
+
+/// The field holding a SKU's unit count in a bin's `contents`.
+pub fn contents_key(sku: u64) -> String {
+    format!("contents.{sku}")
+}
+
+/// Give bins from before per-SKU counts existed their `contents`, rebuilt from the stow
+/// history. Only touches bins without the field, so it's safe to re-run.
+///
+/// Run by `setup`. Anything stowed by an older stow-service between this and the rollout isn't
+/// counted; the worst case is a SKU leaving a bin's `skus` list early.
+pub async fn backfill_contents(
+    bins: &Collection<Bin>,
+    stowed_items: &Collection<Document>,
+) -> mongodb::error::Result<usize> {
+    let raw: Collection<Document> = bins.clone_with_type();
+    let missing: Vec<String> = raw
+        .distinct("_id", doc! { "contents": { "$exists": false } })
+        .await?
+        .into_iter()
+        .filter_map(|id| id.as_str().map(String::from))
+        .collect();
+    if missing.is_empty() {
+        return Ok(0);
+    }
+
+    let mut contents: HashMap<String, Document> = HashMap::new();
+    let mut cursor = stowed_items
+        .aggregate([
+            doc! { "$match": { "bin_id": { "$in": &missing } } },
+            doc! { "$group": {
+                "_id": { "bin": "$bin_id", "sku": "$sku" },
+                "units": { "$sum": { "$toLong": "$quantity" } },
+            } },
+        ])
+        .await?;
+    while let Some(d) = futures_util::TryStreamExt::try_next(&mut cursor).await? {
+        let Ok(id) = d.get_document("_id") else {
+            continue;
+        };
+        let (Ok(bin), Some(sku)) = (id.get_str("bin"), id.get("sku")) else {
+            continue;
+        };
+        let sku = match sku {
+            mongodb::bson::Bson::Int64(n) => n.to_string(),
+            mongodb::bson::Bson::Int32(n) => n.to_string(),
+            other => other.to_string(),
+        };
+        contents
+            .entry(bin.to_string())
+            .or_default()
+            .insert(sku, d.get_i64("units").unwrap_or(0));
+    }
+
+    for id in &missing {
+        raw.update_one(
+            doc! { "_id": id, "contents": { "$exists": false } },
+            doc! { "$set": { "contents": contents.remove(id).unwrap_or_default() } },
+        )
+        .await?;
+    }
+    Ok(missing.len())
 }

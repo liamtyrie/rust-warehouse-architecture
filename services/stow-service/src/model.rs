@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use common_events::catalog::{Dimensions, ProductDetailsChanged, Temperature};
 use common_layout::BinSpec;
 use mongodb::bson::DateTime;
@@ -14,6 +16,10 @@ pub struct Bin {
     pub used_weight_g: i64,
     /// Distinct SKUs currently in the bin (enforces single-SKU locations such as pallets).
     pub skus: Vec<u64>,
+    /// Units of each SKU in the bin, keyed by SKU (as a string: MongoDB field names). Tells a
+    /// pick when it has taken the last unit of a SKU, so the SKU can leave `skus`.
+    #[serde(default)]
+    pub contents: HashMap<String, i64>,
     /// False once the bin is removed from the layout. Inactive bins are never chosen for stow.
     pub active: bool,
 }
@@ -26,6 +32,7 @@ impl Bin {
             used_volume_mm3: 0,
             used_weight_g: 0,
             skus: Vec::new(),
+            contents: HashMap::new(),
             active: true,
         }
     }

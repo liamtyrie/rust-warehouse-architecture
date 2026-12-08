@@ -16,6 +16,7 @@ pub mod catalog;
 pub mod inbound;
 pub mod inventory;
 pub mod orders;
+pub mod picking;
 pub mod problem_solve;
 pub mod stow;
 

@@ -2,6 +2,9 @@ use common_events::inventory::{AllocatedLine, Shortage};
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
+/// The order's lifecycle, in order. Events from different services arrive on different topics,
+/// so they can be applied out of order: updates record their details regardless, but only ever
+/// move the status forwards (see [`advance_to`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrderStatus {
@@ -11,6 +14,10 @@ pub enum OrderStatus {
     Backordered,
     /// Stock reserved in specific bins, ready to pick.
     Allocated,
+    /// On a picker's pick list.
+    Picking,
+    /// Every unit in its tote, ready for pack.
+    Picked,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +42,12 @@ pub struct Order {
     pub shortages: Option<Vec<Shortage>>,
     pub correlation_id: String,
     pub updated_at: DateTime,
+    #[serde(default)]
+    pub picker_id: Option<String>,
+    #[serde(default)]
+    pub tote_id: Option<String>,
+    #[serde(default)]
+    pub picked_at: Option<DateTime>,
 }
 
 /// Order's copy of the catalog: just enough to check a SKU exists and name it.
@@ -44,4 +57,57 @@ pub struct ProductName {
     pub sku: u64,
     pub version: u64,
     pub name: String,
+}
+
+const LIFECYCLE: [&str; 5] = ["placed", "backordered", "allocated", "picking", "picked"];
+
+/// An update-pipeline expression for `status`: `target` if the order is at an earlier stage,
+/// otherwise unchanged. So a late `OrderAllocated` can't drag a picked order backwards, and an
+/// early `OrderPicked` isn't lost.
+pub fn advance_to(target: &str) -> mongodb::bson::Document {
+    let position = LIFECYCLE
+        .iter()
+        .position(|s| *s == target)
+        .expect("a lifecycle status");
+    mongodb::bson::doc! {
+        "$cond": [{ "$in": ["$status", &LIFECYCLE[..position]] }, target, "$status"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_matches_the_status_names() {
+        let names: Vec<String> = [
+            OrderStatus::Placed,
+            OrderStatus::Backordered,
+            OrderStatus::Allocated,
+            OrderStatus::Picking,
+            OrderStatus::Picked,
+        ]
+        .iter()
+        .map(|s| {
+            serde_json::to_value(s)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+        assert_eq!(names, LIFECYCLE);
+    }
+
+    #[test]
+    fn advancing_only_matches_earlier_stages() {
+        let expr = advance_to("picking");
+        let cond = expr.get_array("$cond").unwrap();
+        let earlier = cond[0].as_document().unwrap().get_array("$in").unwrap()[1]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(earlier.len(), 3);
+        assert_eq!(cond[1].as_str(), Some("picking"));
+    }
 }

@@ -30,6 +30,9 @@ pub const PRODUCT_DETAILS_CHANGED: &str = "catalog.product-details-changed";
 pub const ITEMS_RECEIVED: &str = "inbound.items-received";
 pub const ITEM_STOWED: &str = "stow.item-stowed";
 pub const STOCK_LEVEL_CHANGED: &str = "inventory.stock-level-changed";
+pub const ORDER_PLACED: &str = "orders.order-placed";
+/// Allocation outcomes (`OrderAllocated`, `OrderBackordered`), keyed by order.
+pub const ORDER_ALLOCATIONS: &str = "inventory.order-allocations";
 /// Problem Solve's intake. Unlike the other topics it has more than one producer: receive
 /// (damaged on arrival) and stow (nowhere to put it).
 pub const PROBLEM_REPORTED: &str = "problem-solve.reported";
@@ -91,6 +94,8 @@ pub fn main_topics() -> Vec<TopicSpec> {
         TopicSpec::new(ITEMS_RECEIVED, 6, flow),
         TopicSpec::new(ITEM_STOWED, 6, flow),
         TopicSpec::new(STOCK_LEVEL_CHANGED, 6, flow),
+        TopicSpec::new(ORDER_PLACED, 6, flow),
+        TopicSpec::new(ORDER_ALLOCATIONS, 6, flow),
         TopicSpec::new(PROBLEM_REPORTED, 3, flow),
         TopicSpec::new(PROBLEM_RESOLVED, 3, flow),
     ]

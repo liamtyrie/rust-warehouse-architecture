@@ -68,6 +68,9 @@ services:
   problem-solve-service:
     replicas: 1
     healthPort: 8095
+  order-service:
+    replicas: 1
+    healthPort: 8096
 
 # Dashboard backend, which also serves the dashboard. Reach it with
 #   kubectl -n warehouse port-forward svc/warehouse-api 8090  →  http://localhost:8090
@@ -99,6 +102,13 @@ dockSimulator:
   shifts: 1      # ~100 scans per shift
   damageRate: 0.02  # share of scans with units damaged on arrival (→ Problem Solve)
   docks: 1       # dock doors scanning in parallel (pods)
+
+# A burst of customer orders, placed over HTTP through order-service. Enable to generate
+# outbound traffic.
+orderSimulator:
+  enabled: false
+  orders: 500    # 0 = keep ordering until the Job is deleted
+  rate: 10       # orders per second
 
 podSecurityContext:
   runAsNonRoot: true

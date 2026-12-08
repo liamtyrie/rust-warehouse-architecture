@@ -7,6 +7,7 @@ import {
   Moon,
   Network,
   PackageOpen,
+  ShoppingCart,
   Sun,
   Warehouse,
 } from '@lucide/vue'
@@ -41,6 +42,7 @@ const icons = {
   'problem-solve': LifeBuoy,
   storage: Warehouse,
   inventory: Boxes,
+  orders: ShoppingCart,
   catalog: ClipboardList,
   kafka: Network,
 } as const

@@ -1,18 +1,24 @@
 //! Inventory: the system of record for how much of each SKU is where.
 //!
-//! Consumes stock movements (currently `ItemStowed`), maintains per-bin and per-SKU balances plus
-//! an append-only ledger, and publishes `StockLevelChanged` for downstream services (allocation,
-//! dashboards). As with stow, the outbox relay runs in-process.
+//! - Consumes stock movements (currently `ItemStowed`), maintains per-bin and per-SKU balances
+//!   plus an append-only ledger, and publishes `StockLevelChanged`.
+//! - Allocates orders (`OrderPlaced`): reserves stock in specific bins and publishes
+//!   `OrderAllocated`, or `OrderBackordered` if there isn't enough. Backorders are retried when
+//!   their stock is stowed.
+//!
+//! As with stow, the outbox relay runs in-process.
 //!
 //! Subcommands: `setup` (indexes and topics; run once as a Job) and `run` (the default).
 //! Environment: `HEALTH_PORT` (default 8094), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
 
+mod allocation;
 mod api;
 mod handler;
 mod model;
 
 use std::process::ExitCode;
 
+use allocation::AllocationRequest;
 use clap::{Parser, Subcommand};
 use common_events::topics::{self, TopicSpec};
 use common_kafka::{EventConsumer, EventProducer, KafkaConfig, TopicAdmin};
@@ -20,12 +26,13 @@ use common_outbox::{Outbox, OutboxRelay, RelayConfig};
 use common_runtime::{
     checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
 };
-use handler::InventoryHandler;
+use handler::{InventoryHandler, OrderHandler};
 use model::{BinStock, LedgerEntry, SkuStock};
 use mongodb::{bson::doc, IndexModel};
 
 const DB_NAME: &str = "warehouse_inventory";
 const CONSUMER_GROUP: &str = "inventory-service";
+const ORDERS_CONSUMER_GROUP: &str = "inventory-service.orders";
 const HEALTH_PORT: u16 = 8094;
 
 #[derive(Parser)]
@@ -60,7 +67,10 @@ async fn main() -> ExitCode {
 }
 
 fn topics() -> Vec<TopicSpec> {
-    topics::for_service(&[topics::STOCK_LEVEL_CHANGED], &[topics::ITEM_STOWED])
+    topics::for_service(
+        &[topics::STOCK_LEVEL_CHANGED, topics::ORDER_ALLOCATIONS],
+        &[topics::ITEM_STOWED, topics::ORDER_PLACED],
+    )
 }
 
 async fn setup() -> Result<(), BoxError> {
@@ -86,6 +96,18 @@ async fn setup() -> Result<(), BoxError> {
     db.collection::<SkuStock>("sku_stock")
         .create_index(IndexModel::builder().keys(doc! { "on_hand": -1 }).build())
         .await?;
+    db.collection::<AllocationRequest>("allocations")
+        .create_indexes([
+            // Backorders, oldest first.
+            IndexModel::builder()
+                .keys(doc! { "status": 1, "placed_at": 1 })
+                .build(),
+            // Backorders waiting for a SKU, retried when it's stowed.
+            IndexModel::builder()
+                .keys(doc! { "lines.sku": 1, "status": 1, "placed_at": 1 })
+                .build(),
+        ])
+        .await?;
     TopicAdmin::new(&KafkaConfig::from_env())?
         .ensure_topics(&topics())
         .await?;
@@ -106,7 +128,14 @@ async fn run() -> Result<(), BoxError> {
         &kafka,
         topics::ITEM_STOWED,
         CONSUMER_GROUP,
-        Box::new(InventoryHandler::new(outbox)),
+        Box::new(InventoryHandler::new(outbox.clone())),
+        producer.clone(),
+    )?;
+    let orders = EventConsumer::new(
+        &kafka,
+        topics::ORDER_PLACED,
+        ORDERS_CONSUMER_GROUP,
+        Box::new(OrderHandler::new(outbox)),
         producer,
     )?;
 
@@ -138,6 +167,7 @@ async fn run() -> Result<(), BoxError> {
                 ),
             ),
             Component::new("item-stowed consumer", consumer.start(&shutdown)),
+            Component::new("order-placed consumer", orders.start(&shutdown)),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;
                 Ok::<_, BoxError>(())

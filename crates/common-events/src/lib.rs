@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub mod catalog;
 pub mod inbound;
 pub mod inventory;
+pub mod orders;
 pub mod problem_solve;
 pub mod stow;
 

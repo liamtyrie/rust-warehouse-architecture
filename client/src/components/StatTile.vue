@@ -7,8 +7,10 @@ defineProps<{
   value?: string
   hint?: string
   loading?: boolean
-  /** Highlight as needing attention. */
+  /** Highlight as a problem (red). */
   alert?: boolean
+  /** Highlight as worth watching (amber). */
+  warn?: boolean
 }>()
 </script>
 
@@ -20,7 +22,7 @@ defineProps<{
       <div
         v-else
         class="mt-1 font-mono text-2xl font-semibold tabular-nums"
-        :class="alert ? 'text-red-600 dark:text-red-400' : ''"
+        :class="alert ? 'text-red-600 dark:text-red-400' : warn ? 'text-amber-600 dark:text-amber-400' : ''"
       >
         {{ value ?? '–' }}
       </div>

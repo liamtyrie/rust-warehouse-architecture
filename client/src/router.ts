@@ -6,6 +6,7 @@ export const pages = [
   { path: '/problem-solve', name: 'problem-solve', title: 'Problem Solve', component: () => import('@/pages/ProblemSolvePage.vue') },
   { path: '/storage', name: 'storage', title: 'Storage', component: () => import('@/pages/StoragePage.vue') },
   { path: '/inventory', name: 'inventory', title: 'Inventory', component: () => import('@/pages/InventoryPage.vue') },
+  { path: '/orders', name: 'orders', title: 'Orders', component: () => import('@/pages/OrdersPage.vue') },
   { path: '/catalog', name: 'catalog', title: 'Catalog', component: () => import('@/pages/CatalogPage.vue') },
   { path: '/kafka', name: 'kafka', title: 'Kafka', component: () => import('@/pages/KafkaPage.vue') },
 ] as const

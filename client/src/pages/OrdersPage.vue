@@ -1,0 +1,209 @@
+<script setup lang="ts">
+import { ChevronRight } from '@lucide/vue'
+import { useIntervalFn } from '@vueuse/core'
+import { computed, ref } from 'vue'
+import type { Order, OrderStatus } from '@/api/types'
+import ErrorBanner from '@/components/ErrorBanner.vue'
+import PageHeader from '@/components/PageHeader.vue'
+import StatTile from '@/components/StatTile.vue'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useOrders, useOrderSummary, useProductNames } from '@/composables/queries'
+import { dateTime, duration, fmt, time } from '@/lib/format'
+import { orderStatusLabel, orderStatusTone, shortId, totalUnits } from '@/lib/orders'
+
+const summary = useOrderSummary()
+const { names } = useProductNames()
+
+const filter = ref<'all' | OrderStatus>('all')
+const orders = useOrders(computed(() => (filter.value === 'all' ? undefined : filter.value)), 50)
+
+const filters: { value: 'all' | OrderStatus; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'placed', label: 'Placed' },
+  { value: 'backordered', label: 'Backordered' },
+  { value: 'allocated', label: 'Allocated' },
+]
+
+// Expanded rows survive polling because they're keyed by order id.
+const expanded = ref(new Set<string>())
+function toggle(id: string) {
+  const next = new Set(expanded.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expanded.value = next
+}
+
+const now = ref(Date.now())
+useIntervalFn(() => (now.value = Date.now()), 5000)
+const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).getTime()) / 1000))
+
+const nameOf = (order: Order, sku: number) =>
+  order.lines.find((l) => l.sku === sku)?.name ?? names.value.get(sku) ?? '–'
+</script>
+
+<template>
+  <PageHeader
+    title="Orders"
+    description="Customer orders, and whether inventory could reserve stock for them."
+  />
+
+  <ErrorBanner v-if="summary.error.value" :error="summary.error.value" title="Orders unavailable" />
+
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+    <StatTile label="Orders" :loading="summary.isPending.value" :value="fmt(summary.data.value?.total)" />
+    <StatTile
+      label="Allocated"
+      :loading="summary.isPending.value"
+      :value="fmt(summary.data.value?.by_status.allocated)"
+      :hint="summary.data.value ? `${fmt(summary.data.value.allocated_last_minute)} in the last minute` : undefined"
+    />
+    <StatTile
+      label="Backordered"
+      :loading="summary.isPending.value"
+      :value="fmt(summary.data.value?.by_status.backordered)"
+      :hint="summary.data.value?.by_status.backordered ? 'Waiting for stock' : 'None waiting for stock'"
+      :warn="(summary.data.value?.by_status.backordered ?? 0) > 0"
+    />
+    <StatTile label="Placed / min" :loading="summary.isPending.value" :value="fmt(summary.data.value?.placed_last_minute)" />
+    <StatTile
+      label="Oldest waiting"
+      :loading="summary.isPending.value"
+      :value="summary.data.value?.oldest_waiting_secs == null ? 'none' : duration(summary.data.value.oldest_waiting_secs)"
+      hint="Placed or backordered"
+    />
+  </div>
+
+  <Card>
+    <CardHeader class="flex flex-row flex-wrap items-center justify-between gap-2">
+      <div>
+        <CardTitle>Orders</CardTitle>
+        <CardDescription>Newest first. Expand a row for its lines, bins or shortages.</CardDescription>
+      </div>
+      <Tabs v-model="filter">
+        <TabsList>
+          <TabsTrigger v-for="f in filters" :key="f.value" :value="f.value">
+            {{ f.label }}
+            <span v-if="f.value !== 'all' && summary.data.value" class="text-muted-foreground ml-1 font-mono text-xs">
+              {{ fmt(summary.data.value.by_status[f.value]) }}
+            </span>
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+    </CardHeader>
+    <CardContent>
+      <ErrorBanner v-if="orders.error.value" :error="orders.error.value" />
+      <Table v-else>
+        <TableHeader>
+          <TableRow>
+            <TableHead class="w-8" />
+            <TableHead>Placed</TableHead>
+            <TableHead>Order</TableHead>
+            <TableHead>Customer</TableHead>
+            <TableHead class="text-right">Lines</TableHead>
+            <TableHead class="text-right">Units</TableHead>
+            <TableHead>Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <template v-for="order in orders.data.value ?? []" :key="order.order_id">
+            <TableRow class="cursor-pointer" @click="toggle(order.order_id)">
+              <TableCell>
+                <button
+                  type="button"
+                  class="text-muted-foreground hover:text-foreground"
+                  :aria-expanded="expanded.has(order.order_id)"
+                  :aria-label="expanded.has(order.order_id) ? 'Collapse order' : 'Expand order'"
+                  @click.stop="toggle(order.order_id)"
+                >
+                  <ChevronRight class="size-4 transition-transform" :class="expanded.has(order.order_id) ? 'rotate-90' : ''" />
+                </button>
+              </TableCell>
+              <TableCell class="text-muted-foreground text-xs" :title="dateTime(order.placed_at)">{{ time(order.placed_at) }}</TableCell>
+              <TableCell class="font-mono text-xs" :title="order.order_id">{{ shortId(order.order_id) }}</TableCell>
+              <TableCell class="font-mono text-xs">{{ order.customer_id }}</TableCell>
+              <TableCell class="text-right font-mono tabular-nums">{{ fmt(order.lines.length) }}</TableCell>
+              <TableCell class="text-right font-mono tabular-nums">{{ fmt(totalUnits(order.lines)) }}</TableCell>
+              <TableCell>
+                <Badge variant="secondary" :class="orderStatusTone[order.status]">{{ orderStatusLabel[order.status] }}</Badge>
+              </TableCell>
+            </TableRow>
+
+            <TableRow v-if="expanded.has(order.order_id)" class="bg-muted/30 hover:bg-muted/30">
+              <TableCell />
+              <TableCell colspan="6" class="py-3">
+                <div class="grid gap-4 lg:grid-cols-2">
+                  <!-- Lines -->
+                  <div>
+                    <div class="text-muted-foreground mb-1 text-xs font-medium uppercase">Lines</div>
+                    <table class="w-full text-xs">
+                      <tbody>
+                        <tr v-for="line in order.lines" :key="line.sku" class="border-b last:border-0">
+                          <td class="py-1 pr-2 font-mono">{{ line.sku }}</td>
+                          <td class="max-w-56 truncate py-1 pr-2">{{ line.name || names.get(line.sku) || '–' }}</td>
+                          <td class="py-1 text-right font-mono tabular-nums">× {{ fmt(line.quantity) }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- Allocation -->
+                  <div v-if="order.status === 'allocated' && order.allocation">
+                    <div class="text-muted-foreground mb-1 text-xs font-medium uppercase">
+                      Pick from
+                      <span v-if="order.allocated_at" class="normal-case">· allocated {{ time(order.allocated_at) }}</span>
+                    </div>
+                    <div v-for="line in order.allocation" :key="line.sku" class="mb-1.5 text-xs">
+                      <span class="font-mono">{{ line.sku }}</span>
+                      <span class="text-muted-foreground"> {{ nameOf(order, line.sku) }}</span>
+                      <div class="mt-0.5 flex flex-wrap gap-1">
+                        <Badge v-for="bin in line.bins" :key="bin.bin_id" variant="outline" class="font-mono text-[11px]">
+                          {{ bin.bin_id }} × {{ fmt(bin.quantity) }}
+                        </Badge>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Shortages -->
+                  <div v-else-if="order.status === 'backordered' && order.shortages?.length">
+                    <div class="text-muted-foreground mb-1 text-xs font-medium uppercase">Short</div>
+                    <table class="w-full text-xs">
+                      <thead class="text-muted-foreground">
+                        <tr>
+                          <th class="pb-1 text-left font-normal">SKU</th>
+                          <th class="pb-1 text-left font-normal">Product</th>
+                          <th class="pb-1 text-right font-normal">Requested</th>
+                          <th class="pb-1 text-right font-normal">Available</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="s in order.shortages" :key="s.sku" class="border-t">
+                          <td class="py-1 pr-2 font-mono">{{ s.sku }}</td>
+                          <td class="max-w-40 truncate py-1 pr-2">{{ nameOf(order, s.sku) }}</td>
+                          <td class="py-1 text-right font-mono tabular-nums">{{ fmt(s.requested) }}</td>
+                          <td class="py-1 text-right font-mono text-amber-600 tabular-nums dark:text-amber-400">{{ fmt(s.available) }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <p class="text-muted-foreground mt-1 text-xs">Waiting for {{ age(order.placed_at) }}.</p>
+                  </div>
+
+                  <p v-else-if="order.status === 'placed'" class="text-muted-foreground text-xs">
+                    Waiting for inventory to allocate ({{ age(order.placed_at) }}).
+                  </p>
+                </div>
+              </TableCell>
+            </TableRow>
+          </template>
+          <TableRow v-if="orders.data.value && !orders.data.value.length">
+            <TableCell colspan="7" class="text-muted-foreground py-6 text-center">
+              No {{ filter === 'all' ? '' : orderStatusLabel[filter].toLowerCase() + ' ' }}orders.
+            </TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    </CardContent>
+  </Card>
+</template>

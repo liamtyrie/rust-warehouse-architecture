@@ -42,3 +42,72 @@ impl DomainEvent for StockLevelChanged {
         self.sku.to_string()
     }
 }
+
+/// Units of a line reserved in one bin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinAllocation {
+    pub bin_id: String,
+    pub quantity: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllocatedLine {
+    pub sku: u64,
+    pub quantity: u32,
+    /// Where the units will be picked from.
+    pub bins: Vec<BinAllocation>,
+}
+
+/// Stock for every line of an order has been reserved, in specific bins.
+///
+/// Published on the same topic as [`OrderBackordered`], keyed by order, so a consumer sees an
+/// order's backorder before its eventual allocation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderAllocated {
+    pub order_id: String,
+    pub lines: Vec<AllocatedLine>,
+    pub allocated_at: DateTime<Utc>,
+}
+
+impl DomainEvent for OrderAllocated {
+    const EVENT_TYPE: &'static str = "OrderAllocated";
+    const TOPIC: &'static str = topics::ORDER_ALLOCATIONS;
+
+    fn aggregate_id(&self) -> String {
+        self.order_id.clone()
+    }
+
+    fn partition_key(&self) -> String {
+        self.order_id.clone()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shortage {
+    pub sku: u64,
+    pub requested: u32,
+    /// Units available to promise (on hand minus reserved) when the order was checked.
+    pub available: i64,
+}
+
+/// Not enough stock to allocate the whole order. Nothing is reserved; inventory retries
+/// automatically, oldest first, as stock for the short SKUs is stowed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderBackordered {
+    pub order_id: String,
+    pub shortages: Vec<Shortage>,
+    pub backordered_at: DateTime<Utc>,
+}
+
+impl DomainEvent for OrderBackordered {
+    const EVENT_TYPE: &'static str = "OrderBackordered";
+    const TOPIC: &'static str = topics::ORDER_ALLOCATIONS;
+
+    fn aggregate_id(&self) -> String {
+        self.order_id.clone()
+    }
+
+    fn partition_key(&self) -> String {
+        self.order_id.clone()
+    }
+}

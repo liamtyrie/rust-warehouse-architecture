@@ -33,6 +33,9 @@ services:
   problem-solve-service:
     replicas: 1
     healthPort: 8095
+  order-service:
+    replicas: 1
+    healthPort: 8096
 
 # React quickly so scaling is visible during a simulated shift.
 autoscaling:

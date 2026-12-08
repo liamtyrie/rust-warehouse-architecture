@@ -94,6 +94,8 @@ Each report opens a case in `problem-solve-service`. Cases are resolved from the
 | Restow | Back to stow (for example, space has been freed, or the item wasn't really damaged). If they still don't fit, they come back as a new case. |
 | Return to vendor, Liquidate, Donate, Dispose | They leave the building. |
 
+The dashboard also has a **scan station** (`/problem-solve/scan`), which works like an associate's screen in a Problem Solve area. Scan an item's barcode (its SKU) and it comes up with its product details and open cases. Then choose what happens to the units in hand. Scanning the same item again adds one to the count. A decision can cover only some of a case's units (`"quantity"` in the resolve request). Those units are split off into a resolved case of their own and the rest stay open.
+
 A case can only be resolved once; a second attempt gets `409`. Every unit received is accounted for:
 
 ```

@@ -48,6 +48,7 @@ impl CaseIntake {
                 resolution: None,
                 notes: None,
                 resolved_at: None,
+                split_from: None,
             })
             .session(uow.session())
             .await

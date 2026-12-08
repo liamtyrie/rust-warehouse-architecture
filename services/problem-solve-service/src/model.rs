@@ -29,4 +29,8 @@ pub struct Case {
     pub resolution: Option<Resolution>,
     pub notes: Option<String>,
     pub resolved_at: Option<DateTime>,
+    /// Set on a case created by resolving only part of another: the open case it was split
+    /// from. The original stays open with the remaining units.
+    #[serde(default)]
+    pub split_from: Option<String>,
 }

@@ -182,6 +182,8 @@ export interface ProblemCase {
   resolution: Resolution | null
   notes: string | null
   resolved_at: string | null
+  /** On a case created by resolving part of another: the open case it was split from. */
+  split_from: string | null
 }
 
 // POST /api/services/problem-solve-service/cases/{problem_id}/resolve
@@ -190,6 +192,8 @@ export interface ProblemCase {
 export interface ResolveRequest {
   resolution: Resolution
   notes?: string
+  /** Units this decision covers; all of the case's open units if omitted. */
+  quantity?: number
 }
 
 // ── Orders and allocation ──────────────────────────────────────────────────────────────────

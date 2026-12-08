@@ -1,13 +1,17 @@
 //! Shipping: labelled packages onto carriers' trailers, and out of the building.
 //!
 //! - Consumes `OrderPacked`. Each package goes onto the trailer loading at its carrier's door
-//!   (one per carrier; a new one is opened as needed).
+//!   (one per carrier; a new one is opened as needed): Amazon Logistics at `DOOR-01`, the
+//!   two-person large-item partner at `DOOR-02`.
+//! - Consumes `OrderPlaced` for the delivery services customers chose (installation,
+//!   recycling), so each large item's package says what the crew is to do.
 //! - A trailer leaves when it's full, when it has been at the door for the departure interval,
 //!   or when someone sends it early (`POST /api/trailers/{id}/depart`). When an order's last
 //!   package leaves, `OrderShipped` is published.
 //!
 //! Subcommands: `setup` (indexes, topics; run once as a Job) and `run` (the default).
-//! Environment: `HEALTH_PORT` (default 8100), `TRAILER_CAPACITY` (packages, default 150),
+//! Environment: `HEALTH_PORT` (default 8100), `TRAILER_CAPACITY` (packages per Amazon Logistics
+//! trailer, default 150), `TWO_PERSON_CAPACITY` (large items per partner trailer, default 26),
 //! `TRAILER_DEPARTURE_SECS` (default 300), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
 
 mod api;
@@ -26,13 +30,14 @@ use common_runtime::{
     checks, health::port_from_env, run_components, shutdown_token, BoxError, Component, Health,
 };
 use dock::{Dock, Settings};
-use handler::PackedIntake;
+use handler::{PackedIntake, ServicesIntake};
 use model::{LoadedPackage, Shipment, Trailer};
 use mongodb::options::IndexOptions;
 use mongodb::{bson::doc, IndexModel};
 
 const DB_NAME: &str = "warehouse_shipping";
 const CONSUMER_GROUP: &str = "ship-service";
+const SERVICES_CONSUMER_GROUP: &str = "ship-service.orders";
 const HEALTH_PORT: u16 = 8100;
 
 #[derive(Parser)]
@@ -67,7 +72,10 @@ async fn main() -> ExitCode {
 }
 
 fn topics() -> Vec<TopicSpec> {
-    topics::for_service(&[topics::ORDER_SHIPPED], &[topics::ORDER_PACKED])
+    topics::for_service(
+        &[topics::ORDER_SHIPPED],
+        &[topics::ORDER_PACKED, topics::ORDER_PLACED],
+    )
 }
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -106,7 +114,9 @@ async fn setup() -> Result<(), BoxError> {
             IndexModel::builder()
                 .keys(doc! { "trailer_id": 1, "loaded_at": -1 })
                 .build(),
-            IndexModel::builder().keys(doc! { "order_id": 1 }).build(),
+            IndexModel::builder()
+                .keys(doc! { "order_id": 1, "skus": 1 })
+                .build(),
             IndexModel::builder().keys(doc! { "status": 1 }).build(),
             IndexModel::builder()
                 .keys(doc! { "departed_at": -1 })
@@ -135,6 +145,7 @@ async fn run() -> Result<(), BoxError> {
     let kafka = KafkaConfig::from_env();
     let settings = Settings {
         capacity: env_or("TRAILER_CAPACITY", 150_u32).max(1),
+        two_person_capacity: env_or("TWO_PERSON_CAPACITY", 26_u32).max(1),
         departure_after: Duration::from_secs(env_or("TRAILER_DEPARTURE_SECS", 300_u64).max(1)),
     };
     let dock = Dock::new(outbox.clone(), settings);
@@ -146,6 +157,13 @@ async fn run() -> Result<(), BoxError> {
         topics::ORDER_PACKED,
         CONSUMER_GROUP,
         Box::new(PackedIntake::new(dock.clone())),
+        producer.clone(),
+    )?;
+    let services_consumer = EventConsumer::new(
+        &kafka,
+        topics::ORDER_PLACED,
+        SERVICES_CONSUMER_GROUP,
+        Box::new(ServicesIntake::new(dock.clone())),
         producer,
     )?;
 
@@ -165,6 +183,7 @@ async fn run() -> Result<(), BoxError> {
     health.mark_started();
     tracing::info!(
         capacity = settings.capacity,
+        two_person_capacity = settings.two_person_capacity,
         departure_secs = settings.departure_after.as_secs(),
         "Ship service started"
     );
@@ -182,6 +201,7 @@ async fn run() -> Result<(), BoxError> {
                 ),
             ),
             Component::new("order-packed consumer", consumer.start(&shutdown)),
+            Component::new("order-placed consumer", services_consumer.start(&shutdown)),
             Component::new("departures", {
                 let shutdown = shutdown.clone();
                 async move {

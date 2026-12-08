@@ -63,7 +63,9 @@ struct Truck {
 }
 
 /// Suppliers' trucks, arriving through the day.
-pub async fn trucks(ctx: Ctx, skus: Vec<u64>) {
+///
+/// Ordinary products come in cases; large items (appliances, furniture) come one per carton.
+pub async fn trucks(ctx: Ctx, skus: Vec<u64>, large: std::collections::HashSet<u64>) {
     let inbound = &ctx.config.inbound;
     while until_next(&ctx, &inbound.trucks_per_hour).await {
         let (shipment_id, cases) = {
@@ -74,10 +76,13 @@ pub async fn trucks(ctx: Ctx, skus: Vec<u64>) {
                 .collect();
             let cases: Vec<_> = (0..between(inbound.cases_per_truck))
                 .map(|_| {
-                    json!({
-                        "sku": on_board.choose(&mut rng).copied().unwrap_or(skus[0]),
-                        "quantity": between(inbound.units_per_case),
-                    })
+                    let sku = on_board.choose(&mut rng).copied().unwrap_or(skus[0]);
+                    let quantity = if large.contains(&sku) {
+                        1
+                    } else {
+                        between(inbound.units_per_case)
+                    };
+                    json!({ "sku": sku, "quantity": quantity })
                 })
                 .collect();
             (rng.random_range(1_000_000..10_000_000_u64), cases)

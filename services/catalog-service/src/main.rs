@@ -45,6 +45,9 @@ struct ProductRow {
     temperature: Temperature,
     hazmat_class: Option<String>,
     fragile: bool,
+    /// e.g. `large_appliance`; blank for none.
+    #[serde(default)]
+    category: Option<String>,
 }
 
 /// A product as stored by the catalog.
@@ -59,6 +62,8 @@ struct Product {
     temperature: Temperature,
     hazmat_class: Option<String>,
     fragile: bool,
+    #[serde(default)]
+    category: Option<String>,
     updated_at: DateTime,
 }
 
@@ -77,6 +82,10 @@ impl Product {
             temperature: row.temperature,
             hazmat_class: row.hazmat_class.filter(|c| !c.trim().is_empty()),
             fragile: row.fragile,
+            category: row
+                .category
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty()),
             updated_at: DateTime::now(),
         }
     }
@@ -89,6 +98,7 @@ impl Product {
             && self.temperature == other.temperature
             && self.hazmat_class == other.hazmat_class
             && self.fragile == other.fragile
+            && self.category == other.category
     }
 
     fn to_event(&self) -> ProductDetailsChanged {
@@ -101,6 +111,7 @@ impl Product {
             temperature: self.temperature,
             hazmat_class: self.hazmat_class.clone(),
             fragile: self.fragile,
+            category: self.category.clone(),
         }
     }
 }

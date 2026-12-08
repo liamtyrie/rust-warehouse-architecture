@@ -65,7 +65,15 @@ pub struct ProductDetailsChanged {
     /// UN number for dangerous goods, e.g. `UN3481` (lithium-ion batteries in equipment).
     pub hazmat_class: Option<String>,
     pub fragile: bool,
+    /// e.g. [`LARGE_APPLIANCE`]. Absent for products without one (and in events from before
+    /// categories existed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
+
+/// Fridge freezers, washing machines, cookers...: the products customers can have installed,
+/// and their old one taken away for recycling, by the two-person delivery crew.
+pub const LARGE_APPLIANCE: &str = "large_appliance";
 
 impl DomainEvent for ProductDetailsChanged {
     const EVENT_TYPE: &'static str = "ProductDetailsChanged";

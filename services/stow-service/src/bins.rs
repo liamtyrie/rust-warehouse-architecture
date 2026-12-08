@@ -14,6 +14,8 @@
 //! 6. **Weight**: both the bin's own limit and its racking bay's structural limit are respected.
 //! 7. **Mixing**: single-SKU locations (pallets) only take a product they're empty of or already
 //!    hold.
+//! 8. **Large-item space**: locations kept for large items (`large_items_only`) take only
+//!    products too big or heavy for one person (over 23 kg or longer than 1 m).
 //!
 //! Among bins that qualify, the choice is random ("random stow", as Amazon does): spreading each
 //! product around the building shortens average pick walks and uses space evenly. A bin that can
@@ -212,11 +214,11 @@ async fn sync_bays(bays: &Collection<Bay>, layout: &[BinSpec]) -> mongodb::error
     Ok(limits.len())
 }
 
-/// Rules 1–4, plus "an empty bin could take at least one unit": everything about a bin that
+/// Rules 1–4 and 8, plus "an empty bin could take at least one unit": everything about a bin that
 /// doesn't depend on what's currently in it.
 fn compatible(item: &Item) -> Document {
     let [d0, d1, d2] = item.dimensions_sorted_mm;
-    doc! {
+    let mut filter = doc! {
         "active": true,
         "spec.temperature": item.temperature.as_str(),
         "spec.hazmat_allowed": item.hazmat,
@@ -225,7 +227,11 @@ fn compatible(item: &Item) -> Document {
         "spec.dimensions_sorted_mm.2": { "$gte": d2 },
         "spec.usable_volume_mm3": { "$gte": item.volume_mm3 },
         "spec.max_weight_g": { "$gte": item.weight_g },
+    };
+    if !item.large {
+        filter.insert("spec.large_items_only", doc! { "$ne": true });
     }
+    filter
 }
 
 /// Compatible bins with room for `units` right now (rules 5–7, bin side).

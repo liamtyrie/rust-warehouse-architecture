@@ -1,201 +1,208 @@
-sku,name,length_mm,width_mm,height_mm,weight_g,temperature,hazmat_class,fragile
-6101587042,Non-Stick Frying Pan,156,289,95,801,ambient,,true
-1073977692,Chef's Knife,323,289,129,478,ambient,,true
-5154125648,Paperback Novel,193,134,26,766,ambient,,false
-8955545927,Wireless Earbuds,133,88,58,384,ambient,UN3481,false
-2167911834,Flat-Pack Bookcase,1332,574,292,14094,ambient,,false
-3773287183,Office Chair,1004,447,344,12169,ambient,,false
-8360256614,Wireless Earbuds,113,65,76,570,ambient,UN3481,false
-2851300460,Glass Storage Jars,170,241,97,1998,ambient,,false
-4113896170,Glass Storage Jars,161,269,89,1883,ambient,,false
-7037370914,Plush Bear,225,247,85,1128,ambient,,false
-8997742505,Phone Case,116,102,18,209,ambient,,false
-6683935026,Charging Adapter,158,106,17,71,ambient,,false
-5214744469,Office Chair,1232,428,267,10051,ambient,,false
-7072616525,Desk Organiser,354,345,180,2541,ambient,,false
-4841146111,USB-C Cable 1m,148,69,18,65,ambient,,false
-5125897683,Smart Watch,113,134,57,697,ambient,UN3481,false
-1786003751,Building Bricks Set,330,276,61,296,ambient,,false
-8255221951,Board Game,374,258,58,988,ambient,,false
-7786910786,Dry Shampoo 200ml,58,50,164,424,ambient,UN1950,false
-1086196261,Charging Adapter,104,78,23,70,ambient,,false
-2306734930,Office Chair,1412,491,409,12486,ambient,,false
-5845874541,Garden Bench,1056,591,232,26674,ambient,,false
-3495372173,Glass Storage Jars,154,128,106,2099,ambient,,true
-9593346572,Wool Socks 3-Pack,312,222,25,167,ambient,,false
-6547159517,Plush Bear,232,271,120,538,ambient,,false
-3091785479,Wool Socks 3-Pack,227,219,32,399,ambient,,false
-3804575606,Phone Case,146,117,26,145,ambient,,false
-8163309188,Hardback Cookbook,201,121,28,717,ambient,,false
-6301568358,Bedding Set King,318,381,261,1282,ambient,,true
-2864082185,Bedding Set King,520,284,118,5011,ambient,,true
-6904986803,Chef's Knife,204,238,76,1781,ambient,,true
-5012057464,Chef's Knife,254,148,72,498,ambient,,true
-1314150891,Cotton T-Shirt,259,243,23,180,ambient,,false
-2270204117,Bedding Set King,504,420,127,2836,ambient,,true
-9945972792,Dry Shampoo 200ml,54,63,173,292,ambient,UN1950,false
-6685660426,Notebook A5,208,155,13,201,ambient,,false
-7300683102,Desk Organiser,537,392,160,2162,ambient,,false
-3261321268,Garden Bench,1310,430,234,21418,ambient,,false
-6574601889,Board Game,400,266,86,1066,ambient,,false
-7045750864,Plush Bear,255,164,119,324,ambient,,false
-5875437455,Cotton T-Shirt,264,217,30,138,ambient,,false
-4248581462,Non-Stick Frying Pan,302,117,146,2065,ambient,,true
-4391753106,Wireless Earbuds,111,134,68,140,ambient,UN3481,false
-8168718379,Bluetooth Speaker,152,126,50,367,ambient,UN3481,false
-6345178012,Office Chair,1144,535,352,13288,ambient,,false
-6593277914,Table Lamp,302,317,259,5412,ambient,,true
-7724145434,Cotton T-Shirt,264,183,28,437,ambient,,false
-2668091846,Plush Bear,272,190,106,1312,ambient,,false
-8957829793,Ceramic Mug Set,320,241,98,1658,ambient,,false
-2854527430,Jigsaw Puzzle 1000pc,267,179,63,1333,ambient,,false
-9088664788,Smart Watch,106,103,43,370,ambient,UN3481,false
-3175582352,Paperback Novel,185,160,23,433,ambient,,false
-4060577513,Patio Heater,1168,482,376,27077,ambient,,false
-7504026618,Table Lamp,319,376,138,5269,ambient,,false
-5495366989,Wireless Earbuds,150,78,57,230,ambient,UN3481,false
-3963158668,Hardback Cookbook,237,142,16,848,ambient,,false
-1259844413,Bedding Set King,499,343,204,5884,ambient,,false
-4335203495,Jigsaw Puzzle 1000pc,241,195,102,250,ambient,,false
-2655448152,USB-C Cable 1m,190,119,23,235,ambient,,false
-5544728025,Hardback Cookbook,204,122,37,631,ambient,,false
-8305293417,Ceramic Mug Set,239,178,89,756,ambient,,false
-9439305101,Glass Storage Jars,234,171,68,1883,ambient,,true
-5681779951,Power Bank 10000mAh,131,146,83,649,ambient,UN3481,false
-3708491354,Children's Picture Book,236,136,15,744,ambient,,false
-2513285943,Cotton T-Shirt,244,243,40,526,ambient,,false
-5445227251,Jigsaw Puzzle 1000pc,265,161,105,203,ambient,,false
-3996133386,Notebook A5,240,162,39,488,ambient,,false
-7300179669,Travel Guide,226,139,26,466,ambient,,false
-5837749975,Patio Heater,1467,465,248,22777,ambient,,false
-3038015877,Garden Bench,1482,554,357,26954,ambient,,false
-6539651845,Wool Socks 3-Pack,255,250,57,409,ambient,,false
-9156245420,USB-C Cable 1m,117,92,25,233,ambient,,false
-5896635601,Bathroom Scales,431,369,262,5872,ambient,,true
-5974233532,Jigsaw Puzzle 1000pc,372,229,78,607,ambient,,false
-2978885943,Phone Case,150,99,37,226,ambient,,false
-5688360364,Smart Watch,104,149,54,606,ambient,UN3481,false
-7710035872,Bedding Set King,528,392,127,4282,ambient,,true
-9124260297,Ceramic Mug Set,162,242,91,2178,ambient,,true
-8073712355,Glass Storage Jars,320,235,131,1519,ambient,,false
-1365444269,Chef's Knife,306,284,124,1173,ambient,,false
-1666178522,Wool Socks 3-Pack,257,183,35,363,ambient,,false
-4773067640,Bathroom Scales,412,219,173,2720,ambient,,false
-1535538129,Smart Watch,90,77,39,336,ambient,UN3481,false
-3661240974,Car Phone Mount,98,86,23,114,ambient,,false
-4536625889,Table Lamp,352,413,207,3990,ambient,,false
-7053039601,Chef's Knife,272,101,105,911,ambient,,false
-6460278803,Non-Stick Frying Pan,287,291,129,1938,ambient,,true
-9532624284,Plush Bear,311,274,53,996,ambient,,false
-4114153336,Cotton T-Shirt,292,171,49,210,ambient,,false
-8211546866,Chef's Knife,171,264,114,577,ambient,,true
-7607789033,Screen Protector,138,80,16,146,ambient,,false
-1924711375,Dry Shampoo 200ml,58,63,182,191,ambient,UN1950,false
-9031989572,Table Lamp,543,289,157,1362,ambient,,false
-3518909585,Flat-Pack Bookcase,1104,410,468,13993,ambient,,false
-1644812353,Charging Adapter,104,96,40,85,ambient,,false
-8309766786,Building Bricks Set,242,179,70,837,ambient,,false
-4086708450,Bedding Set King,447,373,196,4049,ambient,,true
-4304691032,Building Bricks Set,226,227,65,1359,ambient,,false
-8279140607,Deodorant Spray 150ml,61,52,214,324,ambient,UN1950,false
-6001261154,Spray Paint 400ml,53,63,196,385,ambient,UN1950,false
-8497791538,Patio Heater,1434,538,465,26634,ambient,,false
-8245200733,Patio Heater,1230,525,194,18139,ambient,,false
-5543715963,Glass Storage Jars,295,256,145,1076,ambient,,true
-5309547026,Plush Bear,246,274,77,926,ambient,,false
-5984538459,Table Lamp,442,202,232,2365,ambient,,true
-4228689799,Wool Socks 3-Pack,262,221,35,567,ambient,,false
-7867678180,Hardback Cookbook,185,138,17,564,ambient,,false
-3959853444,Power Bank 10000mAh,127,120,65,643,ambient,UN3481,false
-2000281966,Office Chair,1260,632,288,19047,ambient,,false
-8664558821,Flat-Pack Bookcase,1223,461,424,15066,ambient,,false
-8713862483,Glass Storage Jars,220,285,135,1856,ambient,,false
-5684179141,Running Shorts,237,179,43,263,ambient,,false
-8822604700,Plush Bear,270,161,56,1333,ambient,,false
-7266924922,Plush Bear,363,275,63,225,ambient,,false
-2435251480,Dry Shampoo 200ml,60,55,156,279,ambient,UN1950,false
-2210061786,Paperback Novel,205,151,12,740,ambient,,false
-2004715847,Patio Heater,987,527,210,27286,ambient,,false
-6560378448,Office Chair,1435,594,380,23507,ambient,,false
-4195415770,Ceramic Mug Set,228,245,139,423,ambient,,false
-5739735069,Hoodie,280,177,36,163,ambient,,false
-3382338347,Chef's Knife,190,100,112,1222,ambient,,true
-3851451028,Jigsaw Puzzle 1000pc,273,222,108,345,ambient,,false
-3276988872,Bluetooth Speaker,164,85,57,217,ambient,UN3481,false
-3375776753,USB-C Cable 1m,195,69,12,45,ambient,,false
-4780927494,Patio Heater,1349,463,389,18964,ambient,,false
-6011580414,Chef's Knife,262,120,136,381,ambient,,false
-1833591943,Wireless Earbuds,112,63,35,334,ambient,UN3481,false
-3308302718,USB-C Cable 1m,195,77,28,40,ambient,,false
-4021805887,Wool Socks 3-Pack,317,185,31,526,ambient,,false
-2792384548,Cotton T-Shirt,244,202,41,408,ambient,,false
-6128297094,Charging Adapter,142,104,25,103,ambient,,false
-6086250338,Power Bank 10000mAh,84,118,35,422,ambient,UN3481,false
-6361501812,Chef's Knife,281,100,144,2080,ambient,,true
-5811829480,Patio Heater,1430,585,468,25334,ambient,,false
-1442472536,Wool Socks 3-Pack,234,220,28,374,ambient,,false
-6726356276,Non-Stick Frying Pan,181,107,140,1546,ambient,,false
-4198234228,Table Lamp,441,203,241,4142,ambient,,true
-8716135468,Non-Stick Frying Pan,268,130,142,2004,ambient,,true
-8834036995,Charging Adapter,155,105,18,136,ambient,,false
-4310928277,USB-C Cable 1m,148,95,14,128,ambient,,false
-4001932210,Office Chair,971,541,362,20137,ambient,,false
-4049999556,Flat-Pack Bookcase,1205,700,446,25044,ambient,,false
-5834195873,Chef's Knife,238,185,130,1862,ambient,,true
-7256460196,Board Game,248,211,99,678,ambient,,false
-7218099384,Wool Socks 3-Pack,290,198,44,235,ambient,,false
-6128481324,Building Bricks Set,328,234,62,1101,ambient,,false
-4562311924,Deodorant Spray 150ml,50,54,202,229,ambient,UN1950,false
-3246421629,Phone Case,133,99,32,131,ambient,,false
-4265886113,Ceramic Mug Set,231,260,122,2086,ambient,,false
-7816231383,Garden Bench,1194,516,196,23220,ambient,,false
-7111843429,Screen Protector,102,88,15,207,ambient,,false
-6657955799,Children's Picture Book,200,170,11,450,ambient,,false
-4675791305,Jigsaw Puzzle 1000pc,262,285,102,1359,ambient,,false
-7121255532,Non-Stick Frying Pan,306,197,139,1699,ambient,,true
-1235522897,Smart Watch,98,89,59,360,ambient,UN3481,false
-3947468155,Notebook A5,237,149,38,444,ambient,,false
-2497654495,Chef's Knife,238,250,98,1608,ambient,,false
-8170151318,Chef's Knife,227,150,109,2047,ambient,,true
-5097365721,Glass Storage Jars,296,191,133,905,ambient,,true
-1200191777,Phone Case,140,77,10,174,ambient,,false
-4759388855,Hoodie,306,186,34,440,ambient,,false
-8226194723,Table Lamp,473,393,268,1920,ambient,,false
-2977983851,Notebook A5,199,170,24,184,ambient,,false
-4476625678,Charging Adapter,101,118,19,113,ambient,,false
-9265415320,Office Chair,1452,587,421,25442,ambient,,false
-3458985168,Patio Heater,1393,551,323,12773,ambient,,false
-5546839786,Cotton T-Shirt,296,178,45,454,ambient,,false
-7915176566,Children's Picture Book,196,154,13,615,ambient,,false
-4205623533,Table Lamp,449,297,263,3843,ambient,,false
-6671997420,Hoodie,203,229,55,415,ambient,,false
-4325819700,Deodorant Spray 150ml,59,63,164,221,ambient,UN1950,false
-8008649367,Car Phone Mount,153,67,13,90,ambient,,false
-8198723963,Chef's Knife,244,271,149,1406,ambient,,false
-2016321705,Patio Heater,1324,450,400,29173,ambient,,false
-6350823481,Board Game,208,244,77,1108,ambient,,false
-6386035533,Building Bricks Set,225,244,119,934,ambient,,false
-7210848274,Building Bricks Set,231,266,61,634,ambient,,false
-7313291526,Table Lamp,362,232,244,2481,ambient,,false
-1983320868,Power Bank 10000mAh,106,135,43,338,ambient,UN3481,false
-4378964631,Bluetooth Speaker,80,95,84,248,ambient,UN3481,false
-3545197891,Office Chair,1012,413,217,9486,ambient,,false
-2748853033,Garden Bench,1231,408,239,17695,ambient,,false
-3045610989,Chef's Knife,284,129,68,1275,ambient,,false
-4213738634,Bluetooth Speaker,155,73,58,615,ambient,UN3481,false
-1197185527,Glass Storage Jars,336,300,144,1367,ambient,,true
-9290370816,Ceramic Mug Set,165,222,111,1173,ambient,,true
-3187997451,Deodorant Spray 150ml,52,52,191,225,ambient,UN1950,false
-8278332962,Smart Watch,161,134,65,432,ambient,UN3481,false
-3140991973,Garden Bench,1364,658,459,23096,ambient,,false
-9551930040,Bedding Set King,518,367,266,5316,ambient,,false
-4024293977,Wool Socks 3-Pack,252,193,49,488,ambient,,false
-7084730132,Jigsaw Puzzle 1000pc,309,230,82,966,ambient,,false
-3400023159,Wool Socks 3-Pack,208,161,25,175,ambient,,false
-3966209325,Car Phone Mount,193,68,27,45,ambient,,false
-8148952034,Power Bank 10000mAh,122,145,37,520,ambient,UN3481,false
-2348926168,Glass Storage Jars,334,113,96,1529,ambient,,true
-3124326838,Office Chair,1058,646,264,12546,ambient,,false
-9028280484,Building Bricks Set,229,221,78,1078,ambient,,false
-3416843131,USB-C Cable 1m,196,104,18,37,ambient,,false
-6817907167,Jigsaw Puzzle 1000pc,286,239,50,571,ambient,,false
+sku,name,length_mm,width_mm,height_mm,weight_g,temperature,hazmat_class,fragile,category
+6101587042,Non-Stick Frying Pan,156,289,95,801,ambient,,true,
+1073977692,Chef's Knife,323,289,129,478,ambient,,true,
+5154125648,Paperback Novel,193,134,26,766,ambient,,false,
+8955545927,Wireless Earbuds,133,88,58,384,ambient,UN3481,false,
+2167911834,Flat-Pack Bookcase,1332,574,292,14094,ambient,,false,
+3773287183,Office Chair,1004,447,344,12169,ambient,,false,
+8360256614,Wireless Earbuds,113,65,76,570,ambient,UN3481,false,
+2851300460,Glass Storage Jars,170,241,97,1998,ambient,,false,
+4113896170,Glass Storage Jars,161,269,89,1883,ambient,,false,
+7037370914,Plush Bear,225,247,85,1128,ambient,,false,
+8997742505,Phone Case,116,102,18,209,ambient,,false,
+6683935026,Charging Adapter,158,106,17,71,ambient,,false,
+5214744469,Office Chair,1232,428,267,10051,ambient,,false,
+7072616525,Desk Organiser,354,345,180,2541,ambient,,false,
+4841146111,USB-C Cable 1m,148,69,18,65,ambient,,false,
+5125897683,Smart Watch,113,134,57,697,ambient,UN3481,false,
+1786003751,Building Bricks Set,330,276,61,296,ambient,,false,
+8255221951,Board Game,374,258,58,988,ambient,,false,
+7786910786,Dry Shampoo 200ml,58,50,164,424,ambient,UN1950,false,
+1086196261,Charging Adapter,104,78,23,70,ambient,,false,
+2306734930,Office Chair,1412,491,409,12486,ambient,,false,
+5845874541,Garden Bench,1056,591,232,26674,ambient,,false,
+3495372173,Glass Storage Jars,154,128,106,2099,ambient,,true,
+9593346572,Wool Socks 3-Pack,312,222,25,167,ambient,,false,
+6547159517,Plush Bear,232,271,120,538,ambient,,false,
+3091785479,Wool Socks 3-Pack,227,219,32,399,ambient,,false,
+3804575606,Phone Case,146,117,26,145,ambient,,false,
+8163309188,Hardback Cookbook,201,121,28,717,ambient,,false,
+6301568358,Bedding Set King,318,381,261,1282,ambient,,true,
+2864082185,Bedding Set King,520,284,118,5011,ambient,,true,
+5942859575,Fridge Freezer,595,650,1850,72000,ambient,,false,large_appliance
+6904986803,Chef's Knife,204,238,76,1781,ambient,,true,
+5012057464,Chef's Knife,254,148,72,498,ambient,,true,
+1314150891,Cotton T-Shirt,259,243,23,180,ambient,,false,
+2270204117,Bedding Set King,504,420,127,2836,ambient,,true,
+9945972792,Dry Shampoo 200ml,54,63,173,292,ambient,UN1950,false,
+6685660426,Notebook A5,208,155,13,201,ambient,,false,
+7300683102,Desk Organiser,537,392,160,2162,ambient,,false,
+3261321268,Garden Bench,1310,430,234,21418,ambient,,false,
+6574601889,Board Game,400,266,86,1066,ambient,,false,
+7045750864,Plush Bear,255,164,119,324,ambient,,false,
+5875437455,Cotton T-Shirt,264,217,30,138,ambient,,false,
+4248581462,Non-Stick Frying Pan,302,117,146,2065,ambient,,true,
+4391753106,Wireless Earbuds,111,134,68,140,ambient,UN3481,false,
+8168718379,Bluetooth Speaker,152,126,50,367,ambient,UN3481,false,
+3795742288,Washing Machine,600,600,850,70000,ambient,,false,large_appliance
+6345178012,Office Chair,1144,535,352,13288,ambient,,false,
+6593277914,Table Lamp,302,317,259,5412,ambient,,true,
+7724145434,Cotton T-Shirt,264,183,28,437,ambient,,false,
+2668091846,Plush Bear,272,190,106,1312,ambient,,false,
+8957829793,Ceramic Mug Set,320,241,98,1658,ambient,,false,
+2854527430,Jigsaw Puzzle 1000pc,267,179,63,1333,ambient,,false,
+9088664788,Smart Watch,106,103,43,370,ambient,UN3481,false,
+3175582352,Paperback Novel,185,160,23,433,ambient,,false,
+4060577513,Patio Heater,1168,482,376,27077,ambient,,false,
+7504026618,Table Lamp,319,376,138,5269,ambient,,false,
+5495366989,Wireless Earbuds,150,78,57,230,ambient,UN3481,false,
+3963158668,Hardback Cookbook,237,142,16,848,ambient,,false,
+1259844413,Bedding Set King,499,343,204,5884,ambient,,false,
+4335203495,Jigsaw Puzzle 1000pc,241,195,102,250,ambient,,false,
+3301595691,Dishwasher,600,600,850,45000,ambient,,false,large_appliance
+2655448152,USB-C Cable 1m,190,119,23,235,ambient,,false,
+5544728025,Hardback Cookbook,204,122,37,631,ambient,,false,
+8305293417,Ceramic Mug Set,239,178,89,756,ambient,,false,
+9439305101,Glass Storage Jars,234,171,68,1883,ambient,,true,
+5681779951,Power Bank 10000mAh,131,146,83,649,ambient,UN3481,false,
+3708491354,Children's Picture Book,236,136,15,744,ambient,,false,
+2513285943,Cotton T-Shirt,244,243,40,526,ambient,,false,
+5445227251,Jigsaw Puzzle 1000pc,265,161,105,203,ambient,,false,
+3996133386,Notebook A5,240,162,39,488,ambient,,false,
+7300179669,Travel Guide,226,139,26,466,ambient,,false,
+5837749975,Patio Heater,1467,465,248,22777,ambient,,false,
+3038015877,Garden Bench,1482,554,357,26954,ambient,,false,
+6539651845,Wool Socks 3-Pack,255,250,57,409,ambient,,false,
+9156245420,USB-C Cable 1m,117,92,25,233,ambient,,false,
+3179419893,Tumble Dryer,600,600,850,38000,ambient,,false,large_appliance
+5896635601,Bathroom Scales,431,369,262,5872,ambient,,true,
+5974233532,Jigsaw Puzzle 1000pc,372,229,78,607,ambient,,false,
+2978885943,Phone Case,150,99,37,226,ambient,,false,
+5688360364,Smart Watch,104,149,54,606,ambient,UN3481,false,
+7710035872,Bedding Set King,528,392,127,4282,ambient,,true,
+9124260297,Ceramic Mug Set,162,242,91,2178,ambient,,true,
+8073712355,Glass Storage Jars,320,235,131,1519,ambient,,false,
+1365444269,Chef's Knife,306,284,124,1173,ambient,,false,
+1666178522,Wool Socks 3-Pack,257,183,35,363,ambient,,false,
+4773067640,Bathroom Scales,412,219,173,2720,ambient,,false,
+1535538129,Smart Watch,90,77,39,336,ambient,UN3481,false,
+3661240974,Car Phone Mount,98,86,23,114,ambient,,false,
+4536625889,Table Lamp,352,413,207,3990,ambient,,false,
+7053039601,Chef's Knife,272,101,105,911,ambient,,false,
+1161042648,Electric Cooker,600,600,900,52000,ambient,,false,large_appliance
+6460278803,Non-Stick Frying Pan,287,291,129,1938,ambient,,true,
+9532624284,Plush Bear,311,274,53,996,ambient,,false,
+4114153336,Cotton T-Shirt,292,171,49,210,ambient,,false,
+8211546866,Chef's Knife,171,264,114,577,ambient,,true,
+7607789033,Screen Protector,138,80,16,146,ambient,,false,
+1924711375,Dry Shampoo 200ml,58,63,182,191,ambient,UN1950,false,
+9031989572,Table Lamp,543,289,157,1362,ambient,,false,
+3518909585,Flat-Pack Bookcase,1104,410,468,13993,ambient,,false,
+1644812353,Charging Adapter,104,96,40,85,ambient,,false,
+8309766786,Building Bricks Set,242,179,70,837,ambient,,false,
+4086708450,Bedding Set King,447,373,196,4049,ambient,,true,
+4304691032,Building Bricks Set,226,227,65,1359,ambient,,false,
+8279140607,Deodorant Spray 150ml,61,52,214,324,ambient,UN1950,false,
+6001261154,Spray Paint 400ml,53,63,196,385,ambient,UN1950,false,
+8497791538,Patio Heater,1434,538,465,26634,ambient,,false,
+8245200733,Patio Heater,1230,525,194,18139,ambient,,false,
+5543715963,Glass Storage Jars,295,256,145,1076,ambient,,true,
+5309547026,Plush Bear,246,274,77,926,ambient,,false,
+5984538459,Table Lamp,442,202,232,2365,ambient,,true,
+7157461338,American Fridge Freezer,910,730,1780,112000,ambient,,false,large_appliance
+4228689799,Wool Socks 3-Pack,262,221,35,567,ambient,,false,
+7867678180,Hardback Cookbook,185,138,17,564,ambient,,false,
+3959853444,Power Bank 10000mAh,127,120,65,643,ambient,UN3481,false,
+2000281966,Office Chair,1260,632,288,19047,ambient,,false,
+8664558821,Flat-Pack Bookcase,1223,461,424,15066,ambient,,false,
+8713862483,Glass Storage Jars,220,285,135,1856,ambient,,false,
+5684179141,Running Shorts,237,179,43,263,ambient,,false,
+8822604700,Plush Bear,270,161,56,1333,ambient,,false,
+7266924922,Plush Bear,363,275,63,225,ambient,,false,
+2435251480,Dry Shampoo 200ml,60,55,156,279,ambient,UN1950,false,
+2210061786,Paperback Novel,205,151,12,740,ambient,,false,
+2004715847,Patio Heater,987,527,210,27286,ambient,,false,
+6560378448,Office Chair,1435,594,380,23507,ambient,,false,
+4195415770,Ceramic Mug Set,228,245,139,423,ambient,,false,
+5739735069,Hoodie,280,177,36,163,ambient,,false,
+3382338347,Chef's Knife,190,100,112,1222,ambient,,true,
+3851451028,Jigsaw Puzzle 1000pc,273,222,108,345,ambient,,false,
+3276988872,Bluetooth Speaker,164,85,57,217,ambient,UN3481,false,
+3375776753,USB-C Cable 1m,195,69,12,45,ambient,,false,
+1300026767,Chest Freezer,950,560,850,38000,ambient,,false,large_appliance
+4780927494,Patio Heater,1349,463,389,18964,ambient,,false,
+6011580414,Chef's Knife,262,120,136,381,ambient,,false,
+1833591943,Wireless Earbuds,112,63,35,334,ambient,UN3481,false,
+3308302718,USB-C Cable 1m,195,77,28,40,ambient,,false,
+4021805887,Wool Socks 3-Pack,317,185,31,526,ambient,,false,
+2792384548,Cotton T-Shirt,244,202,41,408,ambient,,false,
+6128297094,Charging Adapter,142,104,25,103,ambient,,false,
+6086250338,Power Bank 10000mAh,84,118,35,422,ambient,UN3481,false,
+6361501812,Chef's Knife,281,100,144,2080,ambient,,true,
+5811829480,Patio Heater,1430,585,468,25334,ambient,,false,
+1442472536,Wool Socks 3-Pack,234,220,28,374,ambient,,false,
+6726356276,Non-Stick Frying Pan,181,107,140,1546,ambient,,false,
+4198234228,Table Lamp,441,203,241,4142,ambient,,true,
+8716135468,Non-Stick Frying Pan,268,130,142,2004,ambient,,true,
+8834036995,Charging Adapter,155,105,18,136,ambient,,false,
+4310928277,USB-C Cable 1m,148,95,14,128,ambient,,false,
+4001932210,Office Chair,971,541,362,20137,ambient,,false,
+4049999556,Flat-Pack Bookcase,1205,700,446,25044,ambient,,false,
+5834195873,Chef's Knife,238,185,130,1862,ambient,,true,
+7256460196,Board Game,248,211,99,678,ambient,,false,
+7218099384,Wool Socks 3-Pack,290,198,44,235,ambient,,false,
+6128481324,Building Bricks Set,328,234,62,1101,ambient,,false,
+4562311924,Deodorant Spray 150ml,50,54,202,229,ambient,UN1950,false,
+3246421629,Phone Case,133,99,32,131,ambient,,false,
+4265886113,Ceramic Mug Set,231,260,122,2086,ambient,,false,
+7816231383,Garden Bench,1194,516,196,23220,ambient,,false,
+7111843429,Screen Protector,102,88,15,207,ambient,,false,
+6657955799,Children's Picture Book,200,170,11,450,ambient,,false,
+4675791305,Jigsaw Puzzle 1000pc,262,285,102,1359,ambient,,false,
+7121255532,Non-Stick Frying Pan,306,197,139,1699,ambient,,true,
+1235522897,Smart Watch,98,89,59,360,ambient,UN3481,false,
+3947468155,Notebook A5,237,149,38,444,ambient,,false,
+2497654495,Chef's Knife,238,250,98,1608,ambient,,false,
+8170151318,Chef's Knife,227,150,109,2047,ambient,,true,
+5097365721,Glass Storage Jars,296,191,133,905,ambient,,true,
+1200191777,Phone Case,140,77,10,174,ambient,,false,
+4759388855,Hoodie,306,186,34,440,ambient,,false,
+8226194723,Table Lamp,473,393,268,1920,ambient,,false,
+2977983851,Notebook A5,199,170,24,184,ambient,,false,
+4476625678,Charging Adapter,101,118,19,113,ambient,,false,
+9265415320,Office Chair,1452,587,421,25442,ambient,,false,
+3458985168,Patio Heater,1393,551,323,12773,ambient,,false,
+5546839786,Cotton T-Shirt,296,178,45,454,ambient,,false,
+7915176566,Children's Picture Book,196,154,13,615,ambient,,false,
+4205623533,Table Lamp,449,297,263,3843,ambient,,false,
+6671997420,Hoodie,203,229,55,415,ambient,,false,
+4325819700,Deodorant Spray 150ml,59,63,164,221,ambient,UN1950,false,
+8008649367,Car Phone Mount,153,67,13,90,ambient,,false,
+8198723963,Chef's Knife,244,271,149,1406,ambient,,false,
+2016321705,Patio Heater,1324,450,400,29173,ambient,,false,
+6350823481,Board Game,208,244,77,1108,ambient,,false,
+6386035533,Building Bricks Set,225,244,119,934,ambient,,false,
+7210848274,Building Bricks Set,231,266,61,634,ambient,,false,
+7313291526,Table Lamp,362,232,244,2481,ambient,,false,
+1983320868,Power Bank 10000mAh,106,135,43,338,ambient,UN3481,false,
+4378964631,Bluetooth Speaker,80,95,84,248,ambient,UN3481,false,
+3545197891,Office Chair,1012,413,217,9486,ambient,,false,
+2748853033,Garden Bench,1231,408,239,17695,ambient,,false,
+3045610989,Chef's Knife,284,129,68,1275,ambient,,false,
+4213738634,Bluetooth Speaker,155,73,58,615,ambient,UN3481,false,
+1197185527,Glass Storage Jars,336,300,144,1367,ambient,,true,
+9290370816,Ceramic Mug Set,165,222,111,1173,ambient,,true,
+3187997451,Deodorant Spray 150ml,52,52,191,225,ambient,UN1950,false,
+8278332962,Smart Watch,161,134,65,432,ambient,UN3481,false,
+3140991973,Garden Bench,1364,658,459,23096,ambient,,false,
+9551930040,Bedding Set King,518,367,266,5316,ambient,,false,
+4024293977,Wool Socks 3-Pack,252,193,49,488,ambient,,false,
+7084730132,Jigsaw Puzzle 1000pc,309,230,82,966,ambient,,false,
+3400023159,Wool Socks 3-Pack,208,161,25,175,ambient,,false,
+3966209325,Car Phone Mount,193,68,27,45,ambient,,false,
+8148952034,Power Bank 10000mAh,122,145,37,520,ambient,UN3481,false,
+2348926168,Glass Storage Jars,334,113,96,1529,ambient,,true,
+3124326838,Office Chair,1058,646,264,12546,ambient,,false,
+9028280484,Building Bricks Set,229,221,78,1078,ambient,,false,
+3416843131,USB-C Cable 1m,196,104,18,37,ambient,,false,
+6817907167,Jigsaw Puzzle 1000pc,286,239,50,571,ambient,,false,

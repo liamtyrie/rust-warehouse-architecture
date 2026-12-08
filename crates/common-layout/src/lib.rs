@@ -78,6 +78,10 @@ pub struct LocationType {
     /// Whether different SKUs may share the location. Amazon-style shelving: yes. Pallets: no.
     #[serde(default = "default_true")]
     pub mixed_sku: bool,
+    /// Kept for items too big or heavy for one person (over 23 kg or longer than 1 m), so
+    /// random stow doesn't fill large-item space with small things. Default false.
+    #[serde(default)]
+    pub large_items_only: bool,
 }
 
 fn default_fill_ratio() -> f64 {
@@ -229,6 +233,8 @@ pub struct BinSpec {
     pub hazmat_allowed: bool,
     pub golden_zone: bool,
     pub bay_max_weight_g: Option<i64>,
+    #[serde(default)]
+    pub large_items_only: bool,
 }
 
 /// True for finite numbers above zero (rejects NaN, which a plain `<= 0.0` check would let through).
@@ -369,6 +375,7 @@ impl WarehouseConfig {
                                 hazmat_allowed: zone.hazmat_allowed,
                                 golden_zone: shelf.golden_zone,
                                 bay_max_weight_g: zone.bay_max_weight_kg.map(kg_to_g),
+                                large_items_only: t.large_items_only,
                             });
                         }
                     }

@@ -180,6 +180,8 @@ export interface Product {
   weight_g: number
   temperature: "ambient" | "chilled" | "frozen" | string
   hazmat_class: string | null
+  /** e.g. "large_appliance" (only those can have delivery services booked); null if uncategorised. */
+  category: string | null
   fragile: boolean
 }
 
@@ -239,6 +241,8 @@ export interface OrderLine {
   quantity: number
   /** Product name at the time of ordering. */
   name: string
+  /** Delivery services booked for this line (large appliances only; usually empty). */
+  services: DeliveryService[]
 }
 
 export interface BinAllocation {
@@ -505,8 +509,14 @@ export interface IcqaSummary {
 // trailer at its dock door; a trailer departs when full, on schedule, or on "Dispatch now". An
 // order is "shipped" once every one of its packages has left.
 
-/** postal: small and light (≤ 2 kg, no hazmat) · parcel: up to 23 kg · freight: heavy or oversized. */
-export type Carrier = "postal" | "parcel" | "freight"
+/** amazon: Amazon Logistics, Amazon's own delivery network (every boxed package and any single item
+ *  one driver can carry; tracking "TBA" + 12 digits) · two_person: a specialist large-item partner
+ *  whose two-person crews deliver items over 23 kg or longer than 1 m to the room of choice, and can
+ *  install the appliance and take the old one away (tracking "TP" + 10 digits). */
+export type Carrier = "amazon" | "two_person"
+
+/** Extras a two-person crew can do for a large appliance: install it, and take the old one away for recycling. */
+export type DeliveryService = "installation" | "recycling"
 
 /** ENV 350×250×50 · A 250×200×100 · B 350×250×150 · C 450×350×250 · D 600×400×400 · E 700×500×500
  *  · SIOC ships in its own container (the item's own size). */
@@ -618,11 +628,16 @@ export interface Trailer {
   departed_at: string | null
   /** Why it left; null while loading. */
   departure_reason: DepartureReason | null
+  /** Packages on this trailer with installation booked. */
+  installations: number
+  /** Packages on this trailer with recycling (old appliance collection) booked. */
+  recycling: number
 }
 
 // GET /api/services/ship-service/doors
-//   One per carrier, in door order, each with the trailer currently loading (null if none yet:
-//   a trailer is opened when the first package for that carrier arrives).
+//   One per carrier, in door order (DOOR-01 amazon, DOOR-02 two_person), each with the trailer
+//   currently loading (null if none yet: a trailer is opened when the first package for that
+//   carrier arrives).
 export interface Door {
   door: string
   carrier: Carrier
@@ -639,6 +654,8 @@ export interface TrailerPackage {
   carton: CartonCode
   weight_g: number
   loaded_at: string
+  /** Delivery services booked for this package. */
+  services: DeliveryService[]
 }
 
 export interface TrailerDetail extends Trailer {
@@ -659,8 +676,12 @@ export interface ShippingSummary {
   orders_shipped_last_hour: number
   packages_shipped_last_hour: number
   departures_last_hour: number
-  /** Trailer settings, for display. */
+  installations_shipped_last_hour: number
+  recycling_shipped_last_hour: number
+  /** Trailer settings, for display: packages per Amazon Logistics trailer… */
   trailer_capacity: number
+  /** …and large items per two-person partner trailer. */
+  two_person_capacity: number
   departure_interval_secs: number
 }
 

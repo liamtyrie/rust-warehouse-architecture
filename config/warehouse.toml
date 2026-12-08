@@ -42,6 +42,16 @@ max_weight_kg = 1000
 max_fill_ratio = 0.9
 mixed_sku = false
 
+# Marked floor lanes for large items (fridge freezers, washing machines): too tall for pallet
+# racking, stored upright, one product per lane.
+[location_types.floor_lane]
+kind = "floor"
+dimensions_mm = { width = 2400, depth = 1200, height = 2000 }
+max_weight_kg = 1500
+max_fill_ratio = 0.8
+mixed_sku = false
+large_items_only = true
+
 # ---------------------------------------------------------------------------------------------
 # Layout: floors -> zones -> aisles x bays x shelves.
 #   temperature        ambient | chilled | frozen (default ambient)
@@ -93,6 +103,16 @@ shelves = [
   { label = "A", type = "pallet" },
   { label = "B", type = "pallet" },
   { label = "C", type = "pallet" },
+]
+
+# Large items, on the ground floor by the outbound doors: they leave with the two-person
+# delivery partner.
+[[layout.floors.zones]]
+name = "large_items"
+aisles = ["LGA", "LGB"]
+bays = { from = "01", to = "20" }
+shelves = [
+  { label = "F", type = "floor_lane" },
 ]
 
 [[layout.floors]]

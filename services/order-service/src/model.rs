@@ -33,6 +33,9 @@ pub struct OrderLine {
     pub quantity: u32,
     /// The product's name when the order was placed.
     pub name: String,
+    /// Installation and/or recycling by the two-person delivery crew (large appliances only).
+    #[serde(default)]
+    pub services: Vec<common_events::orders::DeliveryService>,
 }
 
 /// A customer order. `_id` is the order id.
@@ -107,6 +110,8 @@ pub struct ProductName {
     pub sku: u64,
     pub version: u64,
     pub name: String,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 const LIFECYCLE: [&str; 7] = [

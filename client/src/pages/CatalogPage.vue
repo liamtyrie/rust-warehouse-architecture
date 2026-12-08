@@ -65,6 +65,13 @@ const temperatureTone: Record<string, string> = {
             <TableCell class="space-x-1">
               <Badge v-if="p.hazmat_class" variant="destructive">hazmat {{ p.hazmat_class }}</Badge>
               <Badge v-if="p.fragile" variant="outline">fragile</Badge>
+              <Badge
+                v-if="p.category === 'large_appliance'"
+                variant="secondary"
+                class="bg-indigo-500/15 text-indigo-600 dark:text-indigo-400"
+              >
+                Large appliance
+              </Badge>
             </TableCell>
             <TableCell class="text-right font-mono">v{{ p.version }}</TableCell>
           </TableRow>

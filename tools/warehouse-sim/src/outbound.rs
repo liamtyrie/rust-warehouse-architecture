@@ -1,5 +1,7 @@
 //! Outbound: customers ordering, pickers, ICQA counters and packers.
 
+use std::collections::HashSet;
+
 use rand::RngExt;
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -11,22 +13,46 @@ use crate::sim::{between, setback, vary, Ctx, Reply, Role, Stats};
 #[derive(Deserialize)]
 struct Product {
     sku: u64,
+    length_mm: i64,
+    width_mm: i64,
+    height_mm: i64,
+    weight_g: i64,
+    #[serde(default)]
+    category: Option<String>,
 }
 
-/// Picks products by rank: the n-th product is ordered about 1/n as often as the first.
+/// The catalog as customers and suppliers see it. Picks products by rank: the n-th product is
+/// ordered about 1/n as often as the first.
 pub struct Popularity {
     skus: Vec<u64>,
     cumulative: Vec<f64>,
+    /// Fridge freezers, washing machines...: offered with installation and recycling.
+    appliances: HashSet<u64>,
+    /// Too big or heavy for one person: these arrive and ship one at a time.
+    large: HashSet<u64>,
 }
 
 impl Popularity {
     pub fn load(path: &str) -> Result<Self, String> {
-        let skus: Vec<u64> = csv::Reader::from_path(path)
+        let products: Vec<Product> = csv::Reader::from_path(path)
             .map_err(|e| format!("can't read {path}: {e}"))?
             .deserialize::<Product>()
-            .map(|p| p.map(|p| p.sku))
             .collect::<Result<_, _>>()
             .map_err(|e| format!("{path}: {e}"))?;
+        let appliances = products
+            .iter()
+            .filter(|p| p.category.as_deref() == Some("large_appliance"))
+            .map(|p| p.sku)
+            .collect();
+        let large = products
+            .iter()
+            .filter(|p| {
+                let longest = p.length_mm.max(p.width_mm).max(p.height_mm);
+                p.weight_g > 23_000 || longest > 1_000
+            })
+            .map(|p| p.sku)
+            .collect();
+        let skus: Vec<u64> = products.into_iter().map(|p| p.sku).collect();
         if skus.is_empty() {
             return Err(format!("no products in {path}"));
         }
@@ -37,7 +63,16 @@ impl Popularity {
                 total
             })
             .collect();
-        Ok(Self { skus, cumulative })
+        Ok(Self {
+            skus,
+            cumulative,
+            appliances,
+            large,
+        })
+    }
+
+    pub fn large_items(&self) -> HashSet<u64> {
+        self.large.clone()
     }
 
     fn pick(&self, rng: &mut impl rand::Rng) -> u64 {
@@ -56,7 +91,19 @@ pub async fn customers(ctx: Ctx, popularity: Popularity) {
             let mut rng = rand::rng();
             let lines: Vec<_> = (0..between(orders.lines))
                 .map(|_| {
-                    json!({ "sku": popularity.pick(&mut rng), "quantity": between(orders.units_per_line) })
+                    let sku = popularity.pick(&mut rng);
+                    if !popularity.appliances.contains(&sku) {
+                        return json!({ "sku": sku, "quantity": between(orders.units_per_line) });
+                    }
+                    // One appliance, often with the crew fitting it and taking the old one away.
+                    let mut services = Vec::new();
+                    if rng.random_bool(orders.installation_rate) {
+                        services.push("installation");
+                    }
+                    if rng.random_bool(orders.recycling_rate) {
+                        services.push("recycling");
+                    }
+                    json!({ "sku": sku, "quantity": 1, "services": services })
                 })
                 .collect();
             json!({

@@ -39,7 +39,7 @@ const FLOW: &[(&str, &str, &[&str])] = &[
     (
         topics::ORDER_PLACED,
         "order-service",
-        &["inventory-service.orders"],
+        &["inventory-service.orders", "ship-service.orders"],
     ),
     (
         topics::ORDER_ALLOCATIONS,

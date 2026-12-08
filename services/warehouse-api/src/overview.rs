@@ -17,7 +17,11 @@ const FLOW: &[(&str, &str, &[&str])] = &[
     (
         topics::PRODUCT_DETAILS_CHANGED,
         "catalog-service",
-        &["stow-service.catalog", "order-service.catalog"],
+        &[
+            "stow-service.catalog",
+            "order-service.catalog",
+            "pack-service.catalog",
+        ],
     ),
     (topics::ITEMS_RECEIVED, "inbound-relay", &["stow-service"]),
     (topics::ITEM_STOWED, "stow-service", &["inventory-service"]),
@@ -50,7 +54,7 @@ const FLOW: &[(&str, &str, &[&str])] = &[
     (
         topics::ORDER_PICKING,
         "pick-service",
-        &["order-service.picking"],
+        &["order-service.picking", "pack-service"],
     ),
     (
         topics::PICK_EXCEPTIONS,
@@ -66,6 +70,16 @@ const FLOW: &[(&str, &str, &[&str])] = &[
         topics::STOCK_ADJUSTMENTS,
         "inventory-service",
         &["stow-service.adjustments", "icqa-service.adjustments"],
+    ),
+    (
+        topics::ORDER_PACKED,
+        "pack-service",
+        &["ship-service", "order-service.packing"],
+    ),
+    (
+        topics::ORDER_SHIPPED,
+        "ship-service",
+        &["order-service.shipping"],
     ),
 ];
 

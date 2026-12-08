@@ -77,6 +77,15 @@ services:
   icqa-service:
     replicas: 1
     healthPort: 8098
+  pack-service:
+    replicas: 1
+    healthPort: 8099
+  ship-service:
+    replicas: 1
+    healthPort: 8100
+    env:
+      TRAILER_CAPACITY: "150"        # packages per trailer; a full trailer leaves at once
+      TRAILER_DEPARTURE_SECS: "300"  # the longest a trailer waits at its door
 
 # Dashboard backend, which also serves the dashboard. Reach it with
 #   kubectl -n warehouse port-forward svc/warehouse-api 8090  →  http://localhost:8090
@@ -127,6 +136,14 @@ pickSimulator:
   shortRate: 0.03     # share of picks where the bin holds fewer units than the books say
   counters: 1         # ICQA counters counting the bins those shorts flag
   countSecs: 3.0      # average time per count, walking included
+
+# A shift of simulated packers working the pack queue through pack-service. Enable to move
+# picked orders on to packed; ship-service then loads and dispatches trailers by itself.
+packSimulator:
+  enabled: false
+  packers: 2
+  packSecs: 2.0       # average time per order (plus a tenth of that per unit)
+  idleExitSecs: 120   # go home after this long with nothing to pack (0 = never)
 
 podSecurityContext:
   runAsNonRoot: true

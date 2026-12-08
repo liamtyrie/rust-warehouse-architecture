@@ -26,6 +26,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked \
         -p catalog-service -p inbound-relay -p stow-service -p inventory-service \
         -p problem-solve-service -p order-service -p pick-service -p icqa-service \
+        -p pack-service -p ship-service -p pack-simulator \
         -p warehouse-api -p dock-simulator -p order-simulator -p pick-simulator \
         -p warehouse-ops \
     && mkdir /out \
@@ -33,6 +34,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
           target/release/stow-service target/release/inventory-service \
           target/release/problem-solve-service target/release/order-service \
           target/release/pick-service target/release/icqa-service \
+          target/release/pack-service target/release/ship-service \
+          target/release/pack-simulator \
           target/release/warehouse-api \
           target/release/dock-simulator target/release/order-simulator \
           target/release/pick-simulator target/release/warehouse-ops /out/

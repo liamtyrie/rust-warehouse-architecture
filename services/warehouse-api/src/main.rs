@@ -40,7 +40,9 @@ const DEFAULT_SERVICES: &str = "catalog-service=http://localhost:8091,\
     problem-solve-service=http://localhost:8095,\
     order-service=http://localhost:8096,\
     pick-service=http://localhost:8097,\
-    icqa-service=http://localhost:8098";
+    icqa-service=http://localhost:8098,\
+    pack-service=http://localhost:8099,\
+    ship-service=http://localhost:8100";
 
 #[derive(Clone)]
 pub struct AppState {

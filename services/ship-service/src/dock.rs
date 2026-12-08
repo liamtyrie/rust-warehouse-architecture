@@ -1,0 +1,351 @@
+//! Loading packages onto trailers, and trailers leaving.
+//!
+//! Every package loaded onto a carrier's trailer updates that trailer's document, so two
+//! loads racing for the same trailer conflict and one is retried: counts are exact, and a
+//! trailer never takes more than its capacity. Departing a trailer marks its packages shipped
+//! and, for each order whose last package that was, publishes `OrderShipped`, all in the
+//! caller's transaction.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use chrono::Utc;
+use common_events::packing::{OrderPacked, Package};
+use common_events::shipping::{OrderShipped, ShippedPackage};
+use common_events::EventEnvelope;
+use common_outbox::{Outbox, OutboxError, UnitOfWork};
+use futures_util::TryStreamExt;
+use mongodb::bson::{doc, to_bson, DateTime};
+use mongodb::options::ReturnDocument;
+use mongodb::Collection;
+
+use crate::model::{
+    door, DepartureReason, LoadedPackage, PackageStatus, Shipment, ShipmentStatus, Trailer,
+    TrailerStatus,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// Packages per trailer; a full trailer leaves at once.
+    pub capacity: u32,
+    /// How long a trailer waits at the door before it leaves anyway.
+    pub departure_after: Duration,
+}
+
+#[derive(Clone)]
+pub struct Dock {
+    pub outbox: Outbox,
+    pub settings: Settings,
+    pub trailers: Collection<Trailer>,
+    pub packages: Collection<LoadedPackage>,
+    pub shipments: Collection<Shipment>,
+}
+
+fn bson_error(e: mongodb::bson::ser::Error) -> OutboxError {
+    OutboxError::from(mongodb::error::Error::from(e))
+}
+
+fn trailer_id() -> String {
+    let id = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
+    format!("TR-{}", &id[..6])
+}
+
+impl Dock {
+    pub fn new(outbox: Outbox, settings: Settings) -> Self {
+        let db = outbox.database();
+        Self {
+            trailers: db.collection("trailers"),
+            packages: db.collection("packages"),
+            shipments: db.collection("shipments"),
+            settings,
+            outbox,
+        }
+    }
+
+    /// An order's packages arrive from pack: each goes onto its carrier's trailer.
+    pub async fn load(
+        &self,
+        uow: &mut UnitOfWork,
+        incoming: &EventEnvelope<OrderPacked>,
+    ) -> Result<bool, OutboxError> {
+        let packed = &incoming.payload;
+        if self
+            .shipments
+            .find_one(doc! { "_id": &packed.order_id })
+            .session(uow.session())
+            .await?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        self.shipments
+            .insert_one(Shipment {
+                order_id: packed.order_id.clone(),
+                status: ShipmentStatus::Loading,
+                packages: packed.packages.len() as u32,
+                packages_shipped: 0,
+                correlation_id: incoming.correlation_id.clone(),
+                packed_event_id: incoming.event_id.clone(),
+                packed_at: DateTime::from_millis(packed.packed_at.timestamp_millis()),
+                shipped_at: None,
+            })
+            .session(uow.session())
+            .await?;
+        for package in &packed.packages {
+            self.load_package(uow, &packed.order_id, package).await?;
+        }
+        Ok(true)
+    }
+
+    async fn load_package(
+        &self,
+        uow: &mut UnitOfWork,
+        order_id: &str,
+        package: &Package,
+    ) -> Result<(), OutboxError> {
+        let carrier = to_bson(&package.carrier).map_err(bson_error)?;
+        let weight = i64::from(package.weight_g);
+        let now = DateTime::now();
+        let trailer = match self
+            .trailers
+            .find_one_and_update(
+                doc! { "carrier": &carrier, "status": "loading" },
+                doc! { "$inc": { "packages": 1, "weight_g": weight } },
+            )
+            .return_document(ReturnDocument::After)
+            .session(uow.session())
+            .await?
+        {
+            Some(trailer) => trailer,
+            None => {
+                // The unique index on loading trailers per carrier turns a race to open one
+                // into a retry that finds the winner's.
+                let trailer = Trailer {
+                    trailer_id: trailer_id(),
+                    carrier: package.carrier,
+                    door: door(package.carrier).to_string(),
+                    status: TrailerStatus::Loading,
+                    packages: 1,
+                    capacity: self.settings.capacity,
+                    weight_g: weight,
+                    opened_at: now,
+                    departs_at: DateTime::from_millis(
+                        now.timestamp_millis() + self.settings.departure_after.as_millis() as i64,
+                    ),
+                    departed_at: None,
+                    departure_reason: None,
+                };
+                self.trailers
+                    .insert_one(&trailer)
+                    .session(uow.session())
+                    .await?;
+                tracing::info!(
+                    trailer_id = trailer.trailer_id,
+                    door = trailer.door,
+                    carrier = package.carrier.as_str(),
+                    "Trailer opened"
+                );
+                trailer
+            }
+        };
+        self.packages
+            .insert_one(LoadedPackage {
+                package_id: package.package_id.clone(),
+                order_id: order_id.to_string(),
+                carrier: package.carrier,
+                tracking_number: package.tracking_number.clone(),
+                carton: package.carton.clone(),
+                weight_g: weight,
+                trailer_id: trailer.trailer_id.clone(),
+                status: PackageStatus::Loaded,
+                loaded_at: now,
+                departed_at: None,
+            })
+            .session(uow.session())
+            .await?;
+        if trailer.packages >= trailer.capacity {
+            self.depart(uow, &trailer.trailer_id, DepartureReason::Full)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Send a trailer on its way. Returns `None` if it had already gone, else the orders that
+    /// are now completely shipped.
+    pub async fn depart(
+        &self,
+        uow: &mut UnitOfWork,
+        trailer_id: &str,
+        reason: DepartureReason,
+    ) -> Result<Option<Vec<String>>, OutboxError> {
+        let now = Utc::now();
+        let now_bson = DateTime::from_millis(now.timestamp_millis());
+        let Some(trailer) = self
+            .trailers
+            .find_one_and_update(
+                doc! { "_id": trailer_id, "status": "loading" },
+                doc! { "$set": {
+                    "status": "departed",
+                    "departed_at": now_bson,
+                    "departure_reason": to_bson(&reason).map_err(bson_error)?,
+                } },
+            )
+            .return_document(ReturnDocument::After)
+            .session(uow.session())
+            .await?
+        else {
+            return Ok(None);
+        };
+        self.packages
+            .update_many(
+                doc! { "trailer_id": trailer_id },
+                doc! { "$set": { "status": "shipped", "departed_at": now_bson } },
+            )
+            .session(uow.session())
+            .await?;
+        let on_board: Vec<LoadedPackage> = self
+            .packages
+            .find(doc! { "trailer_id": trailer_id })
+            .session(uow.session())
+            .await?
+            .stream(uow.session())
+            .try_collect()
+            .await?;
+        let mut per_order: BTreeMap<String, u32> = BTreeMap::new();
+        for p in &on_board {
+            *per_order.entry(p.order_id.clone()).or_default() += 1;
+        }
+
+        let mut shipped = Vec::new();
+        for (order_id, count) in per_order {
+            let Some(shipment) = self
+                .shipments
+                .find_one_and_update(
+                    doc! { "_id": &order_id },
+                    doc! { "$inc": { "packages_shipped": i64::from(count) } },
+                )
+                .return_document(ReturnDocument::After)
+                .session(uow.session())
+                .await?
+            else {
+                continue;
+            };
+            if shipment.packages_shipped < shipment.packages
+                || shipment.status == ShipmentStatus::Shipped
+            {
+                continue;
+            }
+            self.shipments
+                .update_one(
+                    doc! { "_id": &order_id },
+                    doc! { "$set": { "status": "shipped", "shipped_at": now_bson } },
+                )
+                .session(uow.session())
+                .await?;
+            let packages: Vec<LoadedPackage> = self
+                .packages
+                .find(doc! { "order_id": &order_id })
+                .session(uow.session())
+                .await?
+                .stream(uow.session())
+                .try_collect()
+                .await?;
+            let mut event = EventEnvelope::new(OrderShipped {
+                order_id: order_id.clone(),
+                packages: packages
+                    .into_iter()
+                    .map(|p| ShippedPackage {
+                        package_id: p.package_id,
+                        tracking_number: p.tracking_number,
+                        carrier: p.carrier,
+                        trailer_id: p.trailer_id,
+                        departed_at: p
+                            .departed_at
+                            .map(|d| {
+                                chrono::DateTime::from_timestamp_millis(d.timestamp_millis())
+                                    .unwrap_or(now)
+                            })
+                            .unwrap_or(now),
+                    })
+                    .collect(),
+                shipped_at: now,
+            });
+            event.correlation_id = shipment.correlation_id.clone();
+            event.causation_id = Some(shipment.packed_event_id.clone());
+            uow.publish(&event).await?;
+            shipped.push(order_id);
+        }
+        tracing::info!(
+            trailer_id,
+            door = trailer.door,
+            packages = trailer.packages,
+            reason = ?reason,
+            orders_shipped = shipped.len(),
+            "Trailer departed"
+        );
+        Ok(Some(shipped))
+    }
+
+    /// Depart a trailer in its own transaction, retrying write conflicts.
+    pub async fn depart_now(
+        &self,
+        trailer_id: &str,
+        reason: DepartureReason,
+    ) -> Result<Option<Vec<String>>, OutboxError> {
+        let mut attempt: u32 = 0;
+        loop {
+            attempt += 1;
+            let result = async {
+                let mut uow = self.outbox.begin().await?;
+                let departed = self.depart(&mut uow, trailer_id, reason).await?;
+                if departed.is_some() {
+                    uow.commit().await?;
+                } else {
+                    uow.abort().await;
+                }
+                Ok::<_, OutboxError>(departed)
+            }
+            .await;
+            match result {
+                Err(e) if e.is_transient() && attempt < 5 => {
+                    tokio::time::sleep(Duration::from_millis(25 * u64::from(attempt))).await
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Send off every trailer whose departure time has come. Runs until shut down; safe to run
+    /// in several replicas (a trailer departs once, whoever gets there first).
+    pub async fn run_departures(&self, shutdown: &tokio_util::sync::CancellationToken) {
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
+            let due: Result<Vec<Trailer>, _> = async {
+                self.trailers
+                    .find(doc! { "status": "loading", "departs_at": { "$lte": DateTime::now() } })
+                    .await?
+                    .try_collect()
+                    .await
+            }
+            .await;
+            let due = match due {
+                Ok(due) => due,
+                Err(e) => {
+                    tracing::warn!("Couldn't check departures: {e}");
+                    continue;
+                }
+            };
+            for trailer in due {
+                if let Err(e) = self
+                    .depart_now(&trailer.trailer_id, DepartureReason::Scheduled)
+                    .await
+                {
+                    tracing::warn!(trailer_id = trailer.trailer_id, "Departure failed: {e}");
+                }
+            }
+        }
+    }
+}

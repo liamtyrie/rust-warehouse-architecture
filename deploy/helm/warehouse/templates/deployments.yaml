@@ -44,6 +44,10 @@ spec:
             {{- include "warehouse.env" $ | nindent 12 }}
             - name: HEALTH_PORT
               value: {{ $svc.healthPort | quote }}
+            {{- range $key, $value := ($svc.env | default dict) }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
           ports:
             - name: health
               containerPort: {{ $svc.healthPort }}

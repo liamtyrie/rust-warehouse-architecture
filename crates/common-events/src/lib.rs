@@ -17,8 +17,10 @@ pub mod icqa;
 pub mod inbound;
 pub mod inventory;
 pub mod orders;
+pub mod packing;
 pub mod picking;
 pub mod problem_solve;
+pub mod shipping;
 pub mod stow;
 
 pub mod topics;

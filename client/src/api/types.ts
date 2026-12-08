@@ -12,7 +12,7 @@ export interface Overview {
 export type ServiceState = "ready" | "not ready" | "starting" | "stopping" | "unreachable"
 
 export interface ServiceStatus {
-  name: string // "catalog-service" | "inbound-relay" | "stow-service" | "inventory-service" | "problem-solve-service" | "order-service" | "pick-service" | "icqa-service"
+  name: string // "catalog-service" | "inbound-relay" | "stow-service" | "inventory-service" | "problem-solve-service" | "order-service" | "pick-service" | "icqa-service" | "pack-service" | "ship-service"
   status: ServiceState
   /** Dependency checks from the service's /readyz (empty when unreachable). */
   checks: Record<string, { ok: boolean; detail: string; age_ms: number | null }>
@@ -225,7 +225,7 @@ export interface ResolveRequest {
 
 // ── Orders and allocation ──────────────────────────────────────────────────────────────────
 
-export type OrderStatus = "placed" | "backordered" | "allocated" | "picking" | "picked"
+export type OrderStatus = "placed" | "backordered" | "allocated" | "picking" | "picked" | "packed" | "shipped"
 
 export interface OrderLine {
   sku: number
@@ -285,6 +285,23 @@ export interface Order {
   /** Re-picks for short-picked units, oldest first; empty if no short picks.
    *  (An order with a short pick stays "picking" until it's done.) */
   replacements: OrderReplacement[]
+  /** Labelled packages (empty until packed). */
+  packages: OrderPackage[]
+  packer_id: string | null
+  packed_at: string | null
+  /** Set once every package has left on a trailer. */
+  shipped_at: string | null
+}
+
+/** One of an order's labelled packages. */
+export interface OrderPackage {
+  package_id: string
+  carton: CartonCode
+  carrier: Carrier
+  tracking_number: string
+  weight_g: number
+  /** Set once its trailer has left. */
+  trailer_id: string | null
 }
 
 // GET /api/services/order-service/orders/summary
@@ -471,4 +488,171 @@ export interface IcqaSummary {
   /** Share of last hour's applied counts with no variance (0..1); null if none. */
   accuracy_last_hour: number | null
   oldest_open_secs: number | null
+}
+
+// ── Packing and shipping ───────────────────────────────────────────────────────────────────
+// Once an order is fully picked (all its totes) it queues for pack. A packer claims it, brings
+// and scans every tote, packs the items into the recommended cartons ("cartonization": smallest
+// box that fits; items too big for any box ship in their own container, "SIOC"), and presses
+// "Packed", which prints a label per package. Packages are then loaded onto their carrier's
+// trailer at its dock door; a trailer departs when full, on schedule, or on "Dispatch now". An
+// order is "shipped" once every one of its packages has left.
+
+/** postal: small and light (≤ 2 kg, no hazmat) · parcel: up to 23 kg · freight: heavy or oversized. */
+export type Carrier = "postal" | "parcel" | "freight"
+
+/** ENV 350×250×50 · A 250×200×100 · B 350×250×150 · C 450×350×250 · D 600×400×400 · E 700×500×500
+ *  · SIOC ships in its own container (the item's own size). */
+export type CartonCode = "ENV" | "A" | "B" | "C" | "D" | "E" | "SIOC"
+
+// Service: "pack-service" (port 8099).
+
+export type PackJobStatus = "waiting" | "packing" | "packed"
+
+export interface ToteItem {
+  sku: number
+  /** Product name ("" if unknown). */
+  name: string
+  quantity: number
+  /** Which tote it's in. */
+  tote_id: string
+}
+
+export interface PackedItem {
+  sku: number
+  name: string
+  quantity: number
+}
+
+/** A recommended package (before packing) or a labelled one (after). */
+export interface Package {
+  /** null in a recommendation; set once packed. */
+  package_id: string | null
+  carton: CartonCode
+  /** Inner size of the carton (for SIOC, the item's own size), mm. */
+  length_mm: number
+  width_mm: number
+  height_mm: number
+  /** Items plus the carton. */
+  weight_g: number
+  items: PackedItem[]
+  /** Contains fragile items: add padding. */
+  fragile: boolean
+  /** Contains dangerous goods: apply the hazmat label. */
+  hazmat: boolean
+  carrier: Carrier
+  /** null in a recommendation; set once packed (the label). */
+  tracking_number: string | null
+}
+
+export interface PackJob {
+  order_id: string
+  status: PackJobStatus
+  totes: string[]
+  items: ToteItem[]
+  units: number
+  picked_at: string
+  packer_id: string | null
+  claimed_at: string | null
+  packed_at: string | null
+  /** Recommendation while waiting/packing; the actual labelled packages once packed.
+   *  Empty in list responses. */
+  packages: Package[]
+}
+
+// GET  /api/services/pack-service/pack-jobs?status=waiting|packing|packed&limit=50
+//      waiting/packing oldest first; packed most recently packed first. `packages` is [] here.
+// GET  /api/services/pack-service/pack-jobs/{order_id}            → PackJob (with packages) | 404
+// POST /api/services/pack-service/pack-jobs/claim  body: { packer_id: string }
+//      → 201 PackJob (new) | 200 PackJob (packer's current one, resumed) | 204 nothing to pack | 400
+// POST /api/services/pack-service/pack-jobs/{order_id}/pack  body: { packer_id: string }
+//      → 200 PackJob (status "packed", packages with package_id + tracking_number)
+//      → 404 | 409 { error } already packed | 422 { error } (can't plan cartons, e.g. product unknown)
+
+// GET /api/services/pack-service/packing/summary
+export interface PackingSummary {
+  waiting_orders: number
+  waiting_units: number
+  /** Orders claimed by a packer. */
+  packing: number
+  active_packers: number
+  orders_packed_last_minute: number
+  packages_last_minute: number
+  oldest_waiting_secs: number | null
+  /** Packages packed in the last hour by carton code. */
+  cartons_last_hour: Partial<Record<CartonCode, number>>
+}
+
+// GET /api/services/pack-service/packages/recent?limit=20  (most recent first)
+export interface RecentPackage extends Package {
+  order_id: string
+  packer_id: string
+  packed_at: string
+}
+
+// Service: "ship-service" (port 8100).
+
+export type TrailerStatus = "loading" | "departed"
+export type DepartureReason = "full" | "scheduled" | "dispatched"
+
+export interface Trailer {
+  trailer_id: string
+  carrier: Carrier
+  /** e.g. "DOOR-01" */
+  door: string
+  status: TrailerStatus
+  packages: number
+  /** Packages; it departs when full. */
+  capacity: number
+  weight_g: number
+  opened_at: string
+  /** When it's scheduled to leave if it doesn't fill up first (loading only). */
+  departs_at: string | null
+  departed_at: string | null
+  /** Why it left; null while loading. */
+  departure_reason: DepartureReason | null
+}
+
+// GET /api/services/ship-service/doors
+//   One per carrier, in door order, each with the trailer currently loading (null if none yet:
+//   a trailer is opened when the first package for that carrier arrives).
+export interface Door {
+  door: string
+  carrier: Carrier
+  trailer: Trailer | null
+}
+
+// GET  /api/services/ship-service/trailers?status=loading|departed&limit=50
+//      loading: oldest first; departed: most recently departed first
+// GET  /api/services/ship-service/trailers/{trailer_id}   → TrailerDetail | 404
+export interface TrailerPackage {
+  package_id: string
+  order_id: string
+  tracking_number: string
+  carton: CartonCode
+  weight_g: number
+  loaded_at: string
+}
+
+export interface TrailerDetail extends Trailer {
+  /** Most recently loaded first (max 500). */
+  package_list: TrailerPackage[]
+}
+
+// POST /api/services/ship-service/trailers/{trailer_id}/depart   (body: {})
+//      → 200 Trailer (departed, reason "dispatched") | 404 | 409 { error } already departed or empty
+
+// GET /api/services/ship-service/shipping/summary
+export interface ShippingSummary {
+  /** On trailers still at the doors. */
+  packages_loading: number
+  trailers_loading: number
+  /** Packed orders with some packages not yet departed. */
+  orders_waiting_for_trailers: number
+  orders_shipped_last_hour: number
+  packages_shipped_last_hour: number
+  departures_last_hour: number
+  /** Trailer settings, for display. */
+  trailer_capacity: number
+  departure_interval_secs: number
 }

@@ -9,11 +9,14 @@ import {
   LifeBuoy,
   Moon,
   Network,
+  Package,
+  PackageCheck,
   PackageOpen,
   ScanBarcode,
   ScanLine,
   ShoppingCart,
   Sun,
+  Truck,
   Warehouse,
 } from '@lucide/vue'
 import { useColorMode } from '@vueuse/core'
@@ -53,6 +56,9 @@ const icons = {
   'picking-station': ScanLine,
   icqa: ClipboardCheck,
   'icqa-station': Calculator,
+  packing: Package,
+  'packing-station': PackageCheck,
+  shipping: Truck,
   catalog: ClipboardList,
   kafka: Network,
 } as const

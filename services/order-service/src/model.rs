@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
+use common_events::packing::Carrier;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,10 @@ pub enum OrderStatus {
     Picking,
     /// Every unit in its tote, ready for pack.
     Picked,
+    /// Packed and labelled, waiting at the dock.
+    Packed,
+    /// Every package has left on a trailer.
+    Shipped,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +61,25 @@ pub struct Order {
     /// Units short at pick and reserved again, by replacement id.
     #[serde(default)]
     pub replacements: BTreeMap<String, OrderReplacement>,
+    #[serde(default)]
+    pub packages: Vec<OrderPackage>,
+    #[serde(default)]
+    pub packer_id: Option<String>,
+    #[serde(default)]
+    pub packed_at: Option<DateTime>,
+    #[serde(default)]
+    pub shipped_at: Option<DateTime>,
+}
+
+/// A labelled package, and the trailer it left on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderPackage {
+    pub package_id: String,
+    pub carton: String,
+    pub carrier: Carrier,
+    pub tracking_number: String,
+    pub weight_g: u32,
+    pub trailer_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,7 +109,15 @@ pub struct ProductName {
     pub name: String,
 }
 
-const LIFECYCLE: [&str; 5] = ["placed", "backordered", "allocated", "picking", "picked"];
+const LIFECYCLE: [&str; 7] = [
+    "placed",
+    "backordered",
+    "allocated",
+    "picking",
+    "picked",
+    "packed",
+    "shipped",
+];
 
 /// An update-pipeline expression for `status`: `target` if the order is at an earlier stage,
 /// otherwise unchanged. So a late `OrderAllocated` can't drag a picked order backwards, and an
@@ -112,6 +144,8 @@ mod tests {
             OrderStatus::Allocated,
             OrderStatus::Picking,
             OrderStatus::Picked,
+            OrderStatus::Packed,
+            OrderStatus::Shipped,
         ]
         .iter()
         .map(|s| {

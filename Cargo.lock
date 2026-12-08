@@ -1698,6 +1698,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "order-service"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "clap",
+ "common-events",
+ "common-kafka",
+ "common-outbox",
+ "common-runtime",
+ "futures-util",
+ "mongodb",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "order-simulator"
+version = "0.1.0"
+dependencies = [
+ "common-runtime",
+ "csv",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "os_pipe"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

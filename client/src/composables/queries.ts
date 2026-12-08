@@ -3,7 +3,11 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { computed, toValue } from 'vue'
 import { getFromService, getJson, postToService } from '@/api/client'
 import type {
+  Backorder,
   Movement,
+  Order,
+  OrderStatus,
+  OrderSummary,
   Overview,
   ProblemCase,
   ProblemSummary,
@@ -125,5 +129,31 @@ export function useResolveCase() {
       ),
     // Refresh cases and summary whether it worked or someone else got there first (409).
     onSettled: () => client.invalidateQueries({ queryKey: ['problem-solve'] }),
+  })
+}
+
+const ORDERS = 'order-service'
+
+export function useOrderSummary() {
+  return useQuery({
+    queryKey: ['orders', 'summary'],
+    queryFn: () => getFromService<OrderSummary>(ORDERS, 'orders/summary'),
+  })
+}
+
+/** Newest first. `status` undefined means every status. */
+export function useOrders(status: MaybeRefOrGetter<OrderStatus | undefined>, limit = 50) {
+  return useQuery({
+    queryKey: computed(() => ['orders', 'list', toValue(status) ?? 'all', limit]),
+    queryFn: () => getFromService<Order[]>(ORDERS, 'orders', { status: toValue(status), limit }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Orders inventory couldn't fully allocate, oldest first. */
+export function useBackorders(limit = 10) {
+  return useQuery({
+    queryKey: ['inventory', 'backorders', limit],
+    queryFn: () => getFromService<Backorder[]>('inventory-service', 'backorders', { limit }),
   })
 }

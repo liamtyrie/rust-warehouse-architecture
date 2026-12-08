@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { useOverview, useProblemSummary, useReceiptSummary, useStockSummary, useStorage } from '@/composables/queries'
+import { useOrderSummary, useOverview, useProblemSummary, useReceiptSummary, useStockSummary, useStorage } from '@/composables/queries'
 import { duration, fmt, fmt1, pct } from '@/lib/format'
 
 const overview = useOverview()
@@ -18,6 +18,7 @@ const receipts = useReceiptSummary()
 const stock = useStockSummary()
 const storage = useStorage()
 const problems = useProblemSummary()
+const orders = useOrderSummary()
 
 const dlqPending = computed(() =>
   overview.data.value?.topics.reduce((sum, t) => sum + t.dead_letters.pending, 0),
@@ -33,7 +34,7 @@ const storageFill = computed(() => {
 
   <ErrorBanner v-if="overview.error.value" :error="overview.error.value" title="Overview unavailable" />
 
-  <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
     <StatTile
       label="Units received"
       :loading="receipts.isPending.value"
@@ -60,6 +61,16 @@ const storageFill = computed(() => {
       :hint="dlqPending ? 'Inspect with warehouse-ops dlq' : 'Nothing parked'"
       :alert="(dlqPending ?? 0) > 0"
     />
+    <RouterLink to="/orders" class="focus-visible:ring-ring rounded-xl focus-visible:ring-2 focus-visible:outline-none">
+      <StatTile
+        label="Orders"
+        class="hover:bg-muted/50 h-full transition-colors"
+        :loading="orders.isPending.value && !orders.error.value"
+        :value="orders.error.value ? 'unavailable' : fmt(orders.data.value?.total)"
+        :hint="orders.data.value ? `${fmt(orders.data.value.by_status.backordered)} backordered →` : 'View orders →'"
+        :warn="(orders.data.value?.by_status.backordered ?? 0) > 0"
+      />
+    </RouterLink>
     <RouterLink to="/problem-solve" class="focus-visible:ring-ring rounded-xl focus-visible:ring-2 focus-visible:outline-none">
       <StatTile
         label="Problem Solve"

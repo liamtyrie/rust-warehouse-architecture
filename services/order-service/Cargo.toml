@@ -1,0 +1,21 @@
+[package]
+name = "order-service"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+common-events = { workspace = true }
+common-kafka = { workspace = true }
+common-outbox = { workspace = true }
+common-runtime = { workspace = true }
+futures-util = { workspace = true }
+mongodb = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }

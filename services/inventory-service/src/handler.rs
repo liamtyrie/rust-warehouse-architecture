@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use common_events::{
     inventory::{MovementReason, StockLevelChanged},
+    orders::OrderPlaced,
     stow::ItemStowed,
     DomainEvent, EventEnvelope,
 };
@@ -14,6 +15,7 @@ use mongodb::{
     Collection,
 };
 
+use crate::allocation::{AllocationError, Allocations, RequestStatus};
 use crate::model::{BinStock, LedgerEntry, SkuStock};
 
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +24,8 @@ enum InventoryError {
     Outbox(#[from] OutboxError),
     #[error("MongoDB error: {0}")]
     Mongo(#[from] mongodb::error::Error),
+    #[error(transparent)]
+    Allocation(#[from] AllocationError),
     #[error("Upsert returned no document for {0}")]
     MissingDocument(String),
 }
@@ -32,6 +36,7 @@ pub struct InventoryHandler {
     bin_stock: Collection<BinStock>,
     sku_stock: Collection<SkuStock>,
     ledger: Collection<LedgerEntry>,
+    allocations: Allocations,
 }
 
 impl InventoryHandler {
@@ -41,11 +46,13 @@ impl InventoryHandler {
             bin_stock: db.collection("bin_stock"),
             sku_stock: db.collection("sku_stock"),
             ledger: db.collection("ledger"),
+            allocations: Allocations::new(db),
             outbox,
         }
     }
 
-    /// Stock goes up when items are stowed.
+    /// Stock goes up when items are stowed, and backorders waiting for that SKU are retried in
+    /// the same transaction.
     async fn on_item_stowed(
         &self,
         incoming: &EventEnvelope<ItemStowed>,
@@ -69,9 +76,16 @@ impl InventoryHandler {
                 MovementReason::Stow,
             )
             .await?;
+        let filled = self
+            .allocations
+            .retry_backorders(&mut uow, stowed.sku, incoming)
+            .await?;
 
         uow.commit().await?;
 
+        if !filled.is_empty() {
+            tracing::info!(sku = stowed.sku, orders = ?filled, "Backorders allocated");
+        }
         tracing::info!(
             sku = change.sku,
             bin_id = change.bin_id,
@@ -180,6 +194,69 @@ impl MessageHandler for InventoryHandler {
         }
 
         self.on_item_stowed(&incoming)
+            .await
+            .map_err(|e| KafkaError::Handler(e.to_string()))
+    }
+}
+
+/// Allocates new orders (`OrderPlaced`), or backorders them until stock arrives.
+pub struct OrderHandler {
+    outbox: Outbox,
+    allocations: Allocations,
+}
+
+impl OrderHandler {
+    pub fn new(outbox: Outbox) -> Self {
+        Self {
+            allocations: Allocations::new(outbox.database()),
+            outbox,
+        }
+    }
+
+    async fn on_order_placed(
+        &self,
+        incoming: &EventEnvelope<OrderPlaced>,
+    ) -> Result<(), InventoryError> {
+        let Some(mut uow) = self.outbox.begin_for_event(incoming).await? else {
+            tracing::info!(
+                event_id = incoming.event_id,
+                "Already allocated, skipping duplicate"
+            );
+            return Ok(());
+        };
+        let status = self.allocations.place(&mut uow, incoming).await?;
+        uow.commit().await?;
+
+        let order_id = &incoming.payload.order_id;
+        match status {
+            Some(RequestStatus::Allocated) => tracing::info!(order_id, "Order allocated"),
+            Some(RequestStatus::Pending) => tracing::info!(order_id, "Order backordered"),
+            None => tracing::info!(order_id, "Order already known, skipping"),
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MessageHandler for OrderHandler {
+    async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
+        let incoming: EventEnvelope<OrderPlaced> = serde_json::from_slice(payload)?;
+        if incoming.event_type != OrderPlaced::EVENT_TYPE {
+            return Err(KafkaError::Rejected(format!(
+                "unexpected event type {}",
+                incoming.event_type
+            )));
+        }
+        let order = &incoming.payload;
+        if order.lines.is_empty() || order.lines.iter().all(|l| l.quantity == 0) {
+            return Err(KafkaError::Rejected(format!(
+                "order {} has nothing to allocate",
+                order.order_id
+            )));
+        }
+        // Write conflicts with stow (or another order for the same SKU) land here and are
+        // retried; the loser re-reads the stock and decides again.
+        self.on_order_placed(&incoming)
             .await
             .map_err(|e| KafkaError::Handler(e.to_string()))
     }

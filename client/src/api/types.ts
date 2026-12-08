@@ -12,7 +12,7 @@ export interface Overview {
 export type ServiceState = "ready" | "not ready" | "starting" | "stopping" | "unreachable"
 
 export interface ServiceStatus {
-  name: string // "catalog-service" | "inbound-relay" | "stow-service" | "inventory-service" | "problem-solve-service"
+  name: string // "catalog-service" | "inbound-relay" | "stow-service" | "inventory-service" | "problem-solve-service" | "order-service"
   status: ServiceState
   /** Dependency checks from the service's /readyz (empty when unreachable). */
   checks: Record<string, { ok: boolean; detail: string; age_ms: number | null }>
@@ -86,6 +86,9 @@ export interface StockSummary {
   units: number
   bins_occupied: number
   movements_last_minute: number
+  /** Units promised to allocated orders but not yet picked. */
+  reserved_units: number
+  backordered_orders: number
 }
 
 // GET /api/services/inventory-service/stock?q=<sku prefix>&limit=50   (sorted by on_hand desc)
@@ -187,4 +190,65 @@ export interface ProblemCase {
 export interface ResolveRequest {
   resolution: Resolution
   notes?: string
+}
+
+// ── Orders and allocation ──────────────────────────────────────────────────────────────────
+
+export type OrderStatus = "placed" | "backordered" | "allocated"
+
+export interface OrderLine {
+  sku: number
+  quantity: number
+  /** Product name at the time of ordering. */
+  name: string
+}
+
+export interface BinAllocation {
+  bin_id: string
+  quantity: number
+}
+
+export interface AllocatedLine {
+  sku: number
+  quantity: number
+  bins: BinAllocation[]
+}
+
+export interface Shortage {
+  sku: number
+  requested: number
+  /** Units available to promise when the order was checked. */
+  available: number
+}
+
+// GET /api/services/order-service/orders?status=<OrderStatus>&limit=50   (newest first; no status = all)
+// GET /api/services/order-service/orders/{order_id}
+export interface Order {
+  order_id: string
+  customer_id: string
+  status: OrderStatus
+  lines: OrderLine[]
+  placed_at: string
+  /** Set once allocated: which bins each line will be picked from. */
+  allocation: AllocatedLine[] | null
+  allocated_at: string | null
+  /** Set while backordered: what was short. */
+  shortages: Shortage[] | null
+}
+
+// GET /api/services/order-service/orders/summary
+export interface OrderSummary {
+  total: number
+  by_status: Record<OrderStatus, number>
+  placed_last_minute: number
+  allocated_last_minute: number
+  /** Age of the oldest order still waiting (placed or backordered); null if none. */
+  oldest_waiting_secs: number | null
+}
+
+// GET /api/services/inventory-service/backorders?limit=50   (oldest first)
+export interface Backorder {
+  order_id: string
+  lines: { sku: number; quantity: number }[]
+  placed_at: string
 }

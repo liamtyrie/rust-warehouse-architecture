@@ -1,4 +1,4 @@
-//! Read-only HTTP API for dashboards: stock levels and recent movements.
+//! Read-only HTTP API for dashboards: stock levels, recent movements and backorders.
 
 use axum::extract::{Query, State};
 use axum::routing::get;
@@ -10,6 +10,7 @@ use mongodb::bson::{doc, Document};
 use mongodb::Database;
 use serde::Serialize;
 
+use crate::allocation::AllocationRequest;
 use crate::model::{LedgerEntry, SkuStock};
 
 pub fn routes(db: Database) -> Router {
@@ -18,6 +19,7 @@ pub fn routes(db: Database) -> Router {
         .route("/api/stock/summary", get(summary))
         .route("/api/stock", get(stock))
         .route("/api/movements/recent", get(movements))
+        .route("/api/backorders", get(backorders))
         .with_state(db)
 }
 
@@ -29,26 +31,37 @@ async fn outbox(State(db): State<Database>) -> ApiResult<OutboxStats> {
 struct Summary {
     skus: u64,
     units: i64,
+    reserved_units: i64,
     bins_occupied: u64,
     movements_last_minute: u64,
+    backordered_orders: u64,
 }
 
 async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
     let in_stock = doc! { "on_hand": { "$gt": 0 } };
-    let units = db
+    let totals = db
         .collection::<Document>("sku_stock")
-        .aggregate([doc! { "$group": { "_id": null, "units": { "$sum": "$on_hand" } } }])
+        .aggregate([doc! { "$group": {
+            "_id": null,
+            "units": { "$sum": "$on_hand" },
+            "reserved": { "$sum": { "$ifNull": ["$reserved", 0_i64] } },
+        } }])
         .await?
         .try_next()
-        .await?
-        .and_then(|d| d.get_i64("units").ok())
-        .unwrap_or(0);
+        .await?;
+    let total = |field| {
+        totals
+            .as_ref()
+            .and_then(|d| d.get_i64(field).ok())
+            .unwrap_or(0)
+    };
     Ok(Json(Summary {
         skus: db
             .collection::<Document>("sku_stock")
             .count_documents(in_stock.clone())
             .await?,
-        units,
+        units: total("units"),
+        reserved_units: total("reserved"),
         bins_occupied: db
             .collection::<Document>("bin_stock")
             .aggregate([
@@ -64,6 +77,10 @@ async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
         movements_last_minute: db
             .collection::<Document>("ledger")
             .count_documents(doc! { "occurred_at": { "$gte": seconds_ago(60) } })
+            .await?,
+        backordered_orders: db
+            .collection::<Document>("allocations")
+            .count_documents(doc! { "status": "pending" })
             .await?,
     }))
 }
@@ -164,6 +181,51 @@ async fn movements(
                 reason: e.reason,
                 sku_on_hand_after: e.sku_on_hand_after,
                 occurred_at: iso(e.occurred_at),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize)]
+struct BackorderLine {
+    sku: u64,
+    quantity: u32,
+}
+
+#[derive(Serialize)]
+struct BackorderRow {
+    order_id: String,
+    lines: Vec<BackorderLine>,
+    placed_at: String,
+}
+
+/// Orders waiting for stock, oldest first.
+async fn backorders(
+    State(db): State<Database>,
+    Query(params): Query<ListParams>,
+) -> ApiResult<Vec<BackorderRow>> {
+    let waiting: Vec<AllocationRequest> = db
+        .collection::<AllocationRequest>("allocations")
+        .find(doc! { "status": "pending" })
+        .sort(doc! { "placed_at": 1 })
+        .limit(params.limit(50))
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(
+        waiting
+            .into_iter()
+            .map(|r| BackorderRow {
+                order_id: r.order_id,
+                lines: r
+                    .lines
+                    .into_iter()
+                    .map(|l| BackorderLine {
+                        sku: l.sku,
+                        quantity: l.quantity,
+                    })
+                    .collect(),
+                placed_at: iso(r.placed_at),
             })
             .collect(),
     ))

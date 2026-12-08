@@ -1,0 +1,21 @@
+{{- if .Values.orderSimulator.enabled }}
+# A burst of customer orders. Named per release revision, like the dock simulator, so each
+# `helm upgrade --set orderSimulator.enabled=true` places a fresh batch.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: order-simulator-{{ .Release.Revision }}
+  labels:
+    {{- include "warehouse.labels" . | nindent 4 }}
+    app.kubernetes.io/name: order-simulator
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-simulator
+    spec:
+      {{- $port := (index .Values.services "order-service").healthPort }}
+      {{- include "warehouse.jobPod" (dict "ctx" . "name" "order-simulator" "command" (list "order-simulator") "extraEnv" (list (dict "name" "ORDER_API" "value" (printf "http://order-service:%v" $port)) (dict "name" "ORDERS" "value" (toString .Values.orderSimulator.orders)) (dict "name" "RATE" "value" (toString .Values.orderSimulator.rate)))) | nindent 6 }}
+{{- end }}

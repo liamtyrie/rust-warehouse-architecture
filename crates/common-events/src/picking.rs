@@ -74,6 +74,17 @@ pub struct OrderPicked {
     /// later.
     #[serde(default)]
     pub totes: Vec<String>,
+    /// What's in which tote, for pack.
+    #[serde(default)]
+    pub items: Vec<ToteItem>,
+}
+
+/// Units of a SKU in one of an order's totes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToteItem {
+    pub sku: u64,
+    pub quantity: u32,
+    pub tote_id: String,
 }
 
 impl DomainEvent for OrderPicked {

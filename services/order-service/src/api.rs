@@ -19,16 +19,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::catalog::is_duplicate_key;
-use crate::model::{Order, OrderLine, OrderStatus, ProductName, ReplacementStatus};
+use crate::model::{Order, OrderLine, OrderPackage, OrderStatus, ProductName, ReplacementStatus};
 
 const MAX_LINES: usize = 50;
 const MAX_QUANTITY: u32 = 1_000;
-const STATUSES: [OrderStatus; 5] = [
+const STATUSES: [OrderStatus; 7] = [
     OrderStatus::Placed,
     OrderStatus::Backordered,
     OrderStatus::Allocated,
     OrderStatus::Picking,
     OrderStatus::Picked,
+    OrderStatus::Packed,
+    OrderStatus::Shipped,
 ];
 
 pub fn routes(outbox: Outbox) -> Router {
@@ -75,6 +77,10 @@ struct OrderRow {
     picked_at: Option<String>,
     totes: Vec<String>,
     replacements: Vec<ReplacementRow>,
+    packages: Vec<OrderPackage>,
+    packer_id: Option<String>,
+    packed_at: Option<String>,
+    shipped_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -102,6 +108,10 @@ impl From<Order> for OrderRow {
             tote_id: o.tote_id,
             picked_at: o.picked_at.map(iso),
             totes: o.totes,
+            packages: o.packages,
+            packer_id: o.packer_id,
+            packed_at: o.packed_at.map(iso),
+            shipped_at: o.shipped_at.map(iso),
             replacements: {
                 let mut rows: Vec<ReplacementRow> = o
                     .replacements
@@ -356,6 +366,10 @@ async fn try_place(
         picked_at: None,
         totes: Vec::new(),
         replacements: Default::default(),
+        packages: Vec::new(),
+        packer_id: None,
+        packed_at: None,
+        shipped_at: None,
     };
 
     let mut uow = outbox.begin().await?;
@@ -392,7 +406,15 @@ mod tests {
         let names: Vec<String> = STATUSES.iter().map(name).collect();
         assert_eq!(
             names,
-            ["placed", "backordered", "allocated", "picking", "picked"]
+            [
+                "placed",
+                "backordered",
+                "allocated",
+                "picking",
+                "picked",
+                "packed",
+                "shipped"
+            ]
         );
     }
 }

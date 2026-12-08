@@ -4,6 +4,15 @@ import { computed, toValue } from 'vue'
 import { getFromService, getJson, postToService } from '@/api/client'
 import type {
   CountStatus,
+  Door,
+  PackingSummary,
+  PackJob,
+  PackJobStatus,
+  RecentPackage,
+  ShippingSummary,
+  Trailer,
+  TrailerDetail,
+  TrailerStatus,
   CountTask,
   IcqaSummary,
   PickingSummary,
@@ -307,6 +316,109 @@ export function useSubmitCount() {
     onSettled: () => {
       client.invalidateQueries({ queryKey: ['icqa'] })
       client.invalidateQueries({ queryKey: ['inventory'] })
+    },
+  })
+}
+
+const PACKING = 'pack-service'
+
+export function usePackingSummary() {
+  return useQuery({
+    queryKey: ['packing', 'summary'],
+    queryFn: () => getFromService<PackingSummary>(PACKING, 'packing/summary'),
+  })
+}
+
+/** Waiting/packing oldest first; packed most recently packed first. No packages in the list. */
+export function usePackJobs(status: PackJobStatus, limit = 50) {
+  return useQuery({
+    queryKey: ['packing', 'jobs', status, limit],
+    queryFn: () => getFromService<PackJob[]>(PACKING, 'pack-jobs', { status, limit }),
+  })
+}
+
+/** One order's pack job, with its recommended (or labelled) packages. */
+export function usePackJob(orderId: MaybeRefOrGetter<string | null>) {
+  return useQuery({
+    queryKey: computed(() => ['packing', 'job', toValue(orderId)]),
+    queryFn: () => getFromService<PackJob>(PACKING, `pack-jobs/${encodeURIComponent(toValue(orderId) ?? '')}`),
+    enabled: computed(() => toValue(orderId) != null),
+  })
+}
+
+export function useRecentPackages(limit = 20) {
+  return useQuery({
+    queryKey: ['packing', 'recent', limit],
+    queryFn: () => getFromService<RecentPackage[]>(PACKING, 'packages/recent', { limit }),
+  })
+}
+
+/** Claim the next order to pack, or resume the packer's current one. Resolves to null when nothing is waiting. */
+export function useClaimPackJob() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: { packer_id: string }) => postToService<PackJob | null>(PACKING, 'pack-jobs/claim', request),
+    onSettled: () => client.invalidateQueries({ queryKey: ['packing'] }),
+  })
+}
+
+/** Mark an order packed: prints a label per package. */
+export function usePackOrder() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ orderId, packerId }: { orderId: string; packerId: string }) =>
+      postToService<PackJob>(PACKING, `pack-jobs/${encodeURIComponent(orderId)}/pack`, { packer_id: packerId }),
+    onSettled: () => {
+      client.invalidateQueries({ queryKey: ['packing'] })
+      client.invalidateQueries({ queryKey: ['shipping'] })
+      client.invalidateQueries({ queryKey: ['orders'] })
+    },
+  })
+}
+
+const SHIPPING = 'ship-service'
+
+export function useShippingSummary() {
+  return useQuery({
+    queryKey: ['shipping', 'summary'],
+    queryFn: () => getFromService<ShippingSummary>(SHIPPING, 'shipping/summary'),
+  })
+}
+
+/** One per carrier, in door order, with the trailer currently loading. */
+export function useDoors() {
+  return useQuery({
+    queryKey: ['shipping', 'doors'],
+    queryFn: () => getFromService<Door[]>(SHIPPING, 'doors'),
+  })
+}
+
+/** Loading oldest first; departed most recently departed first. */
+export function useTrailers(status: TrailerStatus, limit = 50) {
+  return useQuery({
+    queryKey: ['shipping', 'trailers', status, limit],
+    queryFn: () => getFromService<Trailer[]>(SHIPPING, 'trailers', { status, limit }),
+  })
+}
+
+/** One trailer with the packages on it. */
+export function useTrailer(id: MaybeRefOrGetter<string | null>) {
+  return useQuery({
+    queryKey: computed(() => ['shipping', 'trailer', toValue(id)]),
+    queryFn: () => getFromService<TrailerDetail>(SHIPPING, `trailers/${encodeURIComponent(toValue(id) ?? '')}`),
+    enabled: computed(() => toValue(id) != null),
+  })
+}
+
+/** Send a trailer now, however full it is. */
+export function useDepartTrailer() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (trailerId: string) =>
+      postToService<Trailer>(SHIPPING, `trailers/${encodeURIComponent(trailerId)}/depart`, {}),
+    onSettled: () => {
+      client.invalidateQueries({ queryKey: ['shipping'] })
+      client.invalidateQueries({ queryKey: ['orders'] })
     },
   })
 }

@@ -13,6 +13,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useOrders, useOrderSummary, useProductNames } from '@/composables/queries'
 import { dateTime, duration, fmt, time } from '@/lib/format'
 import { orderStatusLabel, orderStatusTone, shortId, totalUnits } from '@/lib/orders'
+import { carrierLabel, carrierTone, weight } from '@/lib/outbound'
 
 const summary = useOrderSummary()
 const { names } = useProductNames()
@@ -27,6 +28,8 @@ const filters: { value: 'all' | OrderStatus; label: string }[] = [
   { value: 'allocated', label: 'Allocated' },
   { value: 'picking', label: 'Picking' },
   { value: 'picked', label: 'Picked' },
+  { value: 'packed', label: 'Packed' },
+  { value: 'shipped', label: 'Shipped' },
 ]
 
 // Expanded rows survive polling because they're keyed by order id.
@@ -160,7 +163,7 @@ const nameOf = (order: Order, sku: number) =>
                   </div>
 
                   <!-- Allocation -->
-                  <div v-if="['allocated', 'picking', 'picked'].includes(order.status) && order.allocation">
+                  <div v-if="['allocated', 'picking', 'picked', 'packed', 'shipped'].includes(order.status) && order.allocation">
                     <div class="text-muted-foreground mb-1 text-xs font-medium uppercase">
                       Pick from
                       <span v-if="order.allocated_at" class="normal-case">· allocated {{ time(order.allocated_at) }}</span>
@@ -217,6 +220,42 @@ const nameOf = (order: Order, sku: number) =>
                       <span v-if="order.picked_at">Picked {{ time(order.picked_at) }}</span>
                       <span v-else-if="order.status === 'picking'" class="text-muted-foreground">In progress</span>
                     </div>
+                  </div>
+
+                  <!-- Packing and shipping -->
+                  <div v-if="order.packages?.length || order.packed_at" class="text-xs">
+                    <div class="text-muted-foreground mb-1 font-medium uppercase">Packages</div>
+                    <div class="mb-1.5 flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span v-if="order.packer_id">Packer <span class="font-mono">{{ order.packer_id }}</span></span>
+                      <span v-if="order.packed_at">Packed {{ time(order.packed_at) }}</span>
+                      <span v-if="order.shipped_at">Shipped {{ time(order.shipped_at) }}</span>
+                      <span v-else-if="order.status === 'packed'" class="text-muted-foreground">Waiting for trailers</span>
+                    </div>
+                    <table class="w-full">
+                      <thead class="text-muted-foreground">
+                        <tr>
+                          <th class="pb-1 text-left font-normal">Carton</th>
+                          <th class="pb-1 text-left font-normal">Carrier</th>
+                          <th class="pb-1 text-left font-normal">Tracking</th>
+                          <th class="pb-1 text-right font-normal">Weight</th>
+                          <th class="pb-1 pl-2 text-left font-normal">Trailer</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="p in order.packages" :key="p.package_id" class="border-t">
+                          <td class="py-1 pr-2 font-mono">{{ p.carton }}</td>
+                          <td class="py-1 pr-2">
+                            <Badge variant="secondary" :class="carrierTone[p.carrier]">{{ carrierLabel[p.carrier] }}</Badge>
+                          </td>
+                          <td class="py-1 pr-2 font-mono">{{ p.tracking_number }}</td>
+                          <td class="py-1 text-right font-mono tabular-nums">{{ weight(p.weight_g) }}</td>
+                          <td class="py-1 pl-2 font-mono">
+                            <span v-if="p.trailer_id" :title="p.trailer_id">{{ shortId(p.trailer_id) }}</span>
+                            <span v-else class="text-muted-foreground font-sans">At the dock</span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
 
                   <!-- Replacements for short picks -->

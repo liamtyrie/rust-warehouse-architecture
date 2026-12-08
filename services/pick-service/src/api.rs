@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use common_events::picking::{ItemPicked, OrderPicked, OrderPickingStarted, PickShorted};
+use common_events::picking::{ItemPicked, OrderPicked, OrderPickingStarted, PickShorted, ToteItem};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxError, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
@@ -756,6 +756,7 @@ async fn try_pick(
             .await?;
     }
     if order_complete {
+        let items = tote_contents(outbox, &mut uow, &order.order_id).await?;
         let mut done = EventEnvelope::new(OrderPicked {
             order_id: order.order_id.clone(),
             pick_list_id: pick_list_id.to_string(),
@@ -764,6 +765,7 @@ async fn try_pick(
             units: order.units_picked,
             picked_at: now,
             totes: order.totes.clone(),
+            items,
         });
         done.correlation_id = order.correlation_id.clone();
         done.causation_id = Some(last_event);
@@ -804,6 +806,42 @@ async fn try_pick(
         order_complete,
         list_complete,
     }))
+}
+
+/// What's in each of an order's totes: units picked per SKU and tote (short picks count what
+/// was found). Read inside the transaction, so it includes the pick being confirmed.
+async fn tote_contents(
+    outbox: &Outbox,
+    uow: &mut common_outbox::UnitOfWork,
+    order_id: &str,
+) -> Result<Vec<ToteItem>, OutboxError> {
+    let done: Vec<PickTask> = tasks(outbox)
+        .find(doc! { "order_id": order_id, "status": { "$in": ["picked", "short"] } })
+        .session(uow.session())
+        .await?
+        .stream(uow.session())
+        .try_collect()
+        .await?;
+    let mut contents: std::collections::BTreeMap<(String, u64), u32> = Default::default();
+    for task in done {
+        let units = match task.status {
+            TaskStatus::Short => task.found.unwrap_or(0),
+            _ => task.quantity,
+        };
+        if units > 0 {
+            *contents
+                .entry((task.tote_id.unwrap_or_default(), task.sku))
+                .or_default() += units;
+        }
+    }
+    Ok(contents
+        .into_iter()
+        .map(|((tote_id, sku), quantity)| ToteItem {
+            sku,
+            quantity,
+            tote_id,
+        })
+        .collect())
 }
 
 /// Statuses as the order service sees them; here so the wire names are pinned by a test.

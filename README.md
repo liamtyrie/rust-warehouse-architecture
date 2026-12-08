@@ -52,11 +52,14 @@ services/                  long-running processes
   order-service/           customer orders over HTTP → OrderPlaced; tracks allocation and picking
   pick-service/            allocated orders → pick lists in walking order → ItemPicked, OrderPicked, PickShorted
   icqa-service/            short picks → blind bin counts → BinCounted (inventory corrects its books)
+  pack-service/            picked totes → cartons chosen from product sizes → labels → OrderPacked
+  ship-service/            packages onto carriers' trailers at the dock doors → departures → OrderShipped
   warehouse-api/           read-only backend for the dashboard; also serves it
 tools/
   dock-simulator/          simulates associates scanning deliveries → receipts + ItemsReceived
   order-simulator/         places customer orders over HTTP, like a website's checkout
   pick-simulator/          pickers claiming and walking pick lists (with some short picks), and ICQA counters
+  pack-simulator/          packers at pack stations
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
 config/warehouse.toml      the site layout (one file per warehouse)
 seed/                      products.csv (catalog feed), inbound-stock.csv (delivery manifest)
@@ -70,7 +73,7 @@ docs/                      diagrams
 
 | Topic | Producer | Consumers |
 |---|---|---|
-| `catalog.product-details-changed` | catalog | stow, orders (local product copies) |
+| `catalog.product-details-changed` | catalog | stow, orders, packing (local product copies) |
 | `inbound.items-received` | dock-simulator (via inbound-relay) | stow |
 | `stow.item-stowed` | stow | inventory |
 | `inventory.stock-level-changed` | inventory | (none yet) |
@@ -79,12 +82,14 @@ docs/                      diagrams
 | `orders.order-placed` | orders | inventory (allocation) |
 | `inventory.order-allocations` | inventory | orders, picking |
 | `picking.item-picked` | picking | inventory (stock out, reservation released), stow (bin space freed) |
-| `picking.order-progress` | picking | orders |
+| `picking.order-progress` | picking | orders, packing (picked orders join the pack queue) |
 | `picking.pick-exceptions` | picking | inventory (re-reserve short units), ICQA (raise a count) |
 | `icqa.bin-counts` | ICQA | inventory (hold the bin, then correct the books) |
 | `inventory.stock-adjustments` | inventory | stow (bin space corrected), ICQA (record the variance) |
+| `packing.order-packed` | packing | shipping (load trailers), orders |
+| `shipping.order-shipped` | shipping | orders |
 
-Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`, `warehouse_orders`, `warehouse_picking`, `warehouse_icqa`).
+Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`, `warehouse_orders`, `warehouse_picking`, `warehouse_icqa`, `warehouse_packing`, `warehouse_shipping`).
 
 Services never call each other. When one needs another's data, it keeps its own copy built from events. For example, stow keeps a copy of the product catalog. Product events carry the full product and a version number, so the copy stays correct even when events are replayed or arrive out of order.
 
@@ -163,7 +168,25 @@ an order short-picked and then completed: every ordered unit in a tote, in 2+ to
 
 The simulator models no real shelves: when a picker shorts, the missing units are taken to be lost, so a simulated counter finds the books less the units reported short.
 
-Packing and shipping are next.
+### Packing and shipping
+
+When an order's last unit is picked, `OrderPicked` lists what's in each of its totes, and `pack-service` queues the order. A packer claims the next order (`POST /api/pack-jobs/claim`), brings its totes to the bench and scans each one (the Pack station rejects a tote that isn't this order's). Pack recommends the cartons, using its own copy of the catalog:
+
+- **Cartonization** is first-fit decreasing. Units go in largest first, each into the first package that can take it, moving that package up to a bigger carton if needed, or else into a new package in the smallest carton that fits. A carton fits when every unit fits inside it in some orientation, the units fill at most 80% of its volume, and the total stays under its weight limit (23 kg, a one-person lift). Cartons run from a padded envelope (never for fragile items) through boxes A to E. Anything too big or heavy for box E ships in its own container (SIOC), one per package.
+- **Labels.** Each package gets a carrier: postal (envelopes and small boxes up to 2 kg, no hazmat), parcel, or freight (SIOC items over 23 kg or over 1 m long). It also gets a tracking number in that carrier's format. Packages with fragile items are marked for padding, and those with dangerous goods for a hazmat label.
+
+`POST /api/pack-jobs/{order}/pack` stores the packages and publishes `OrderPacked` in one transaction. `ship-service` then loads each package onto the trailer at its carrier's door (one loading trailer per carrier, enforced by a unique index; the first package after a departure opens a new one). A trailer leaves when it's full (`TRAILER_CAPACITY`, default 150 packages), when it has been at the door for `TRAILER_DEPARTURE_SECS` (default 300), or when someone dispatches it from the Shipping page. When an order's last package leaves, `OrderShipped` goes out with every package's trailer, and the order is `shipped`. Every load onto a trailer updates that trailer's document, so concurrent loads conflict and are retried. Counts stay exact, and a trailer never goes over capacity.
+
+```
+units in totes = units in packages, per SKU, for every packed order
+packages at the dock = packages labelled at pack, with the same tracking numbers
+a trailer's package count = the packages on it ≤ its capacity
+an order is shipped ⇔ all its packages have left
+```
+
+An order's lifecycle is now placed → (backordered) → allocated → picking → picked → packed → shipped.
+
+Returns, and delivery tracking after the trailer leaves, aren't modelled yet.
 
 ### Kafka topics
 
@@ -177,6 +200,7 @@ Topics are declared in [`crates/common-events/src/topics.rs`](crates/common-even
 | `orders.order-placed`, `inventory.order-allocations` | 6 | 7 days |
 | `picking.item-picked`, `picking.order-progress` | 6 | 7 days |
 | `picking.pick-exceptions`, `icqa.bin-counts`, `inventory.stock-adjustments` | 3 | 7 days |
+| `packing.order-packed`, `shipping.order-shipped` | 6 | 7 days |
 | `<topic>.dlq` | 1 | 30 days |
 
 With 6 partitions, up to 6 instances of a service can share the work, and 1, 2, 3 or 6 instances split it evenly. Partitions are never added automatically, because adding them changes which partition each key maps to and breaks per-key ordering. Each service uses a single Kafka producer, shared by its outbox relay and its consumers' dead-lettering.
@@ -205,6 +229,8 @@ cargo run -p problem-solve-service -- setup
 cargo run -p order-service -- setup
 cargo run -p pick-service -- setup
 cargo run -p icqa-service -- setup
+cargo run -p pack-service -- setup
+cargo run -p ship-service -- setup
 cargo run -p catalog-service -- import    # load seed/products.csv (or --csv <file>)
 
 # Each in its own terminal (`run` is the default subcommand)
@@ -216,6 +242,8 @@ cargo run -p problem-solve-service
 cargo run -p order-service
 cargo run -p pick-service
 cargo run -p icqa-service
+cargo run -p pack-service
+TRAILER_CAPACITY=25 TRAILER_DEPARTURE_SECS=60 cargo run -p ship-service   # small, frequent trailers
 
 # Then simulate a shift at the dock (omit SCAN_DELAY_MS for realistic pacing;
 # DAMAGE_RATE is the share of scans with damaged units, default 0.02)
@@ -228,6 +256,9 @@ ORDERS=500 RATE=20 cargo run -p order-simulator
 # SHORT_RATE is the share of picks that come up short (default 0.03); COUNTERS ICQA
 # counters (default 1) count the flagged bins and go home after the pickers.
 PICKERS=6 PICK_SECS=0.2 SHORT_RATE=0.05 COUNTERS=2 cargo run -p pick-simulator
+
+# Pack what's been picked (ship-service loads and dispatches trailers by itself)
+PACKERS=3 PACK_SECS=0.5 cargo run -p pack-simulator
 
 # Watch a topic
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
@@ -267,6 +298,8 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
   | order-service | 8096 |
   | pick-service | 8097 |
   | icqa-service | 8098 |
+  | pack-service | 8099 |
+  | ship-service | 8100 |
 
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
 - **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.
@@ -291,6 +324,10 @@ helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
 helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
   --set pickSimulator.enabled=true --set pickSimulator.pickers=8 \
   --set pickSimulator.shortRate=0.05 --set pickSimulator.counters=2
+
+# Then packers (trailers leave on their own: services.ship-service.env sets capacity and timing)
+helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
+  --set packSimulator.enabled=true --set packSimulator.packers=4
 
 kubectl --context kind-warehouse -n warehouse port-forward svc/warehouse-api 8090   # dashboard: http://localhost:8090
 kubectl -n warehouse exec deploy/stow-service -- warehouse-ops dlq list

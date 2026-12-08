@@ -48,6 +48,10 @@ pub const PICK_EXCEPTIONS: &str = "picking.pick-exceptions";
 pub const BIN_COUNTS: &str = "icqa.bin-counts";
 /// Corrections to stock records made from counts (`StockAdjusted`), keyed by bin.
 pub const STOCK_ADJUSTMENTS: &str = "inventory.stock-adjustments";
+/// Orders packed and labelled (`OrderPacked`), keyed by order.
+pub const ORDER_PACKED: &str = "packing.order-packed";
+/// Orders whose last package has left on a trailer (`OrderShipped`), keyed by order.
+pub const ORDER_SHIPPED: &str = "shipping.order-shipped";
 
 const DEAD_LETTER_SUFFIX: &str = ".dlq";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -114,6 +118,8 @@ pub fn main_topics() -> Vec<TopicSpec> {
         TopicSpec::new(PICK_EXCEPTIONS, 3, flow),
         TopicSpec::new(BIN_COUNTS, 3, flow),
         TopicSpec::new(STOCK_ADJUSTMENTS, 3, flow),
+        TopicSpec::new(ORDER_PACKED, 6, flow),
+        TopicSpec::new(ORDER_SHIPPED, 6, flow),
     ]
 }
 

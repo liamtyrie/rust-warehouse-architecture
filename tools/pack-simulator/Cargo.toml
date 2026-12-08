@@ -1,0 +1,14 @@
+[package]
+name = "pack-simulator"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+common-runtime = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }

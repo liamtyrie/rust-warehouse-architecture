@@ -1766,6 +1766,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-service"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "clap",
+ "common-events",
+ "common-kafka",
+ "common-outbox",
+ "common-runtime",
+ "futures-util",
+ "mongodb",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "pack-simulator"
+version = "0.1.0"
+dependencies = [
+ "common-runtime",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2357,6 +2393,28 @@ checksum = "09fa9338aed9a1df411814a5b2252f7cd206c55ae9bf2fa763f8de84603aa60c"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "ship-service"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "clap",
+ "common-events",
+ "common-kafka",
+ "common-outbox",
+ "common-runtime",
+ "futures-util",
+ "mongodb",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

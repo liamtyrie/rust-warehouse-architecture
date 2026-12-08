@@ -12,6 +12,9 @@ export const pages = [
   { path: '/picking/station', name: 'picking-station', title: 'Pick station', component: () => import('@/pages/PickStationPage.vue') },
   { path: '/icqa', name: 'icqa', title: 'ICQA', component: () => import('@/pages/IcqaPage.vue') },
   { path: '/icqa/station', name: 'icqa-station', title: 'Count station', component: () => import('@/pages/CountStationPage.vue') },
+  { path: '/packing', name: 'packing', title: 'Packing', component: () => import('@/pages/PackingPage.vue') },
+  { path: '/packing/station', name: 'packing-station', title: 'Pack station', component: () => import('@/pages/PackStationPage.vue') },
+  { path: '/shipping', name: 'shipping', title: 'Shipping', component: () => import('@/pages/ShippingPage.vue') },
   { path: '/catalog', name: 'catalog', title: 'Catalog', component: () => import('@/pages/CatalogPage.vue') },
   { path: '/kafka', name: 'kafka', title: 'Kafka', component: () => import('@/pages/KafkaPage.vue') },
 ] as const

@@ -5,8 +5,8 @@
 //!   transaction.
 //! - Inventory answers on `inventory.order-allocations` with `OrderAllocated` (stock reserved in
 //!   specific bins) or `OrderBackordered` (not enough stock yet; inventory retries when it
-//!   arrives). Picking then reports `OrderPickingStarted` and `OrderPicked`. The order's
-//!   status follows.
+//!   arrives). Picking then reports `OrderPickingStarted` and `OrderPicked`, pack
+//!   `OrderPacked` and ship `OrderShipped`. The order's status follows.
 //!
 //! Subcommands: `setup` (indexes, topics; run once as a Job) and `run` (the default).
 //! Environment: `HEALTH_PORT` (default 8096), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
@@ -15,6 +15,7 @@ mod api;
 mod catalog;
 mod handler;
 mod model;
+mod outbound;
 mod picking;
 
 use std::process::ExitCode;
@@ -35,6 +36,8 @@ const DB_NAME: &str = "warehouse_orders";
 const CONSUMER_GROUP: &str = "order-service";
 const CATALOG_CONSUMER_GROUP: &str = "order-service.catalog";
 const PICKING_CONSUMER_GROUP: &str = "order-service.picking";
+const PACKING_CONSUMER_GROUP: &str = "order-service.packing";
+const SHIPPING_CONSUMER_GROUP: &str = "order-service.shipping";
 const HEALTH_PORT: u16 = 8096;
 
 #[derive(Parser)]
@@ -75,6 +78,8 @@ fn topics() -> Vec<TopicSpec> {
             topics::PRODUCT_DETAILS_CHANGED,
             topics::ORDER_ALLOCATIONS,
             topics::ORDER_PICKING,
+            topics::ORDER_PACKED,
+            topics::ORDER_SHIPPED,
         ],
     )
 }
@@ -127,6 +132,20 @@ async fn run() -> Result<(), BoxError> {
         topics::ORDER_PICKING,
         PICKING_CONSUMER_GROUP,
         Box::new(picking::PickingHandler::new(db.collection("orders"))),
+        producer.clone(),
+    )?;
+    let packing = EventConsumer::new(
+        &kafka,
+        topics::ORDER_PACKED,
+        PACKING_CONSUMER_GROUP,
+        Box::new(outbound::OutboundHandler::new(db.collection("orders"))),
+        producer.clone(),
+    )?;
+    let shipping = EventConsumer::new(
+        &kafka,
+        topics::ORDER_SHIPPED,
+        SHIPPING_CONSUMER_GROUP,
+        Box::new(outbound::OutboundHandler::new(db.collection("orders"))),
         producer,
     )?;
 
@@ -160,6 +179,8 @@ async fn run() -> Result<(), BoxError> {
             Component::new("allocations consumer", allocations.start(&shutdown)),
             Component::new("catalog consumer", catalog.start(&shutdown)),
             Component::new("picking consumer", picking.start(&shutdown)),
+            Component::new("packing consumer", packing.start(&shutdown)),
+            Component::new("shipping consumer", shipping.start(&shutdown)),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;
                 Ok::<_, BoxError>(())

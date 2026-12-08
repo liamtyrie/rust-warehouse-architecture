@@ -42,6 +42,15 @@ services:
   icqa-service:
     replicas: 1
     healthPort: 8098
+  pack-service:
+    replicas: 1
+    healthPort: 8099
+  ship-service:
+    replicas: 1
+    healthPort: 8100
+    env:
+      TRAILER_CAPACITY: "40"
+      TRAILER_DEPARTURE_SECS: "60"
 
 # React quickly so scaling is visible during a simulated shift.
 autoscaling:

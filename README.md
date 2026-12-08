@@ -271,14 +271,162 @@ cargo run -p warehouse-api              # http://localhost:8090 (API)
 cd client && bun install && bun run dev # http://localhost:5173 (proxies /api to :8090)
 ```
 
-The dashboard shows service health and outbox backlogs, the event pipeline (consumer lag and dead letters per topic), how full each floor and zone is, stock by SKU with recent movements, receiving activity, and the catalog. It refreshes every 3 seconds.
+`bun run build` and `STATIC_DIR=client/dist cargo run -p warehouse-api` serve the built dashboard from `warehouse-api` itself, the same way the container image does.
 
-It reads everything through `warehouse-api`, which never writes anything:
+The dashboard talks only to `warehouse-api`:
 
 - `GET /api/overview` combines every service's `/readyz` and outbox backlog with Kafka topic, consumer-lag and dead-letter positions.
-- `GET /api/services/{service}/{path}` passes through to that service's own read-only `/api/{path}`. Each service serves these on its health port, alongside `/healthz` and `/readyz`, so each service still owns its data.
+- `/api/services/{service}/{path}` passes `GET`s and `POST`s through to that service's own `/api/{path}`. Each service serves these on its health port, alongside `/healthz` and `/readyz`, so each service still owns its data. The gateway holds no state: the stations' actions (claiming work, confirming a pick, submitting a count) go straight to the service that owns them.
 
-`bun run build` and `STATIC_DIR=client/dist cargo run -p warehouse-api` serve the built dashboard from `warehouse-api` itself, the same way the container image does.
+### Using the dashboard
+
+The dashboard has two kinds of page:
+
+- **Overview pages**, for supervisors: what's happening in each area right now.
+- **Stations**, for one person doing one job: a handheld or a bench screen.
+
+The sidebar lists them in the order work flows through the building, each station after its area's overview page.
+
+#### Everywhere
+
+- **Live data.** Pages refresh every 3 seconds; the top bar shows when they last did. There's a light and a dark theme (the sun icon).
+- **Stations are built for a barcode scanner.** The scan box always has focus. A handheld scanner "types" the barcode and presses Enter, which is all a scan is here. Every scan has a button next to it that does the same thing, for when a label won't scan (or you're using a mouse).
+- **Wrong scans are caught before anything changes.** Scanning the wrong bin, tote or item says what you scanned and what was expected ("That's bin P9-WRONG-Z; this pick is from bin P1-K20-C."). Nothing is sent to the service.
+- **Operator ids.** Each station asks who you are (picker, counter, packer) and remembers it in that browser. Work you've claimed stays yours: closing the tab, or a crashed handheld, loses nothing. Claiming again with the same id hands back the same work. **Sign out** only clears the id from the browser.
+- **"Nothing to do"** is a normal answer. When there's no work waiting, a station says so and you can try again later.
+- **This session.** Each station keeps a running list of what you've done since opening it.
+
+#### One order's journey, screen by screen
+
+1. **Stock arrives.** `dock-simulator` scans deliveries at the dock (there's no receiving screen to type into). **Receiving** shows the scans, and where stow put each item a moment later. Damaged units and items with nowhere to go appear in **Problem Solve**.
+2. **A customer orders.** Orders come in over the API (`order-simulator`, or anything that `POST`s to `/api/orders`, like a website's checkout). **Orders** shows each one as inventory either reserves stock in specific bins (*allocated*) or can't yet (*backordered*, filled automatically when stock arrives).
+3. **A picker picks it** at the **Pick station**, walking the bins in order and putting each order's items in its own tote. A bin that's short sends the bin to **ICQA**, where a counter counts it at the **Count station**.
+4. **A packer packs it** at the **Pack station**: scan the totes, pack the recommended boxes, print the labels.
+5. **It leaves on a trailer.** **Shipping** shows each carrier's trailer filling up at its door and leaving. **Orders** then shows the order as *shipped*, with each package's tracking number and trailer.
+
+#### Overview
+
+The home page. Tiles show units received, units in stock, how full storage is, orders, open Problem Solve cases, and **dead letters pending** (messages a service gave up on; anything above zero needs a look, see `warehouse-ops dlq`).
+
+Below that:
+
+- **Services:** one card per service, showing its health checks (MongoDB, Kafka, topics) and its outbox backlog.
+- **Event pipeline:** every topic in flow order, who publishes it, and each consumer group's lag. A group falling behind is highlighted.
+
+#### Receiving
+
+Receipts and units received (in total and in the last hour), damaged units, the latest dock scans, and the latest stows (which bin each item went to).
+
+#### Problem Solve and the Scan station
+
+**Problem Solve** is the queue of stock that couldn't go straight to a bin: damaged at the dock, or nothing suitable to put it in. It shows open cases (oldest first) and recently resolved ones. A supervisor can resolve a case from the table: choose what happens to the units and add a note (an RMA number, say). The choices are:
+
+- **Restow** sends the units back to stow.
+- **Return to vendor, liquidate, donate** and **dispose** take them out of the building.
+
+The **Scan station** is the same job done at the bench, item in hand:
+
+1. **Scan the item** (or press **Simulate scan** to pick one). The product's details appear (size, weight, handling) with the open cases for that SKU.
+2. **Choose how many units** with the stepper, then **choose what happens to them**. A partial quantity splits the case: the rest stays open.
+3. If the item came here because no bin could take it, **Restow** warns that it may come straight back.
+4. **Confirm.** The case closes and the units are on their way; the result is added to the session list.
+
+Linking to `/problem-solve/scan?sku=<sku>` opens the station with that item already scanned.
+
+#### Storage
+
+How full the building is, from stow's point of view: bins in use, and volume and weight used. Below that, every floor and zone with bins occupied and volume and weight fill bars, so you can see which zones are close to full.
+
+#### Inventory
+
+- **Stock tiles:** units on hand and reserved (promised to orders, not yet picked), SKUs stocked, bins occupied, and movements per minute.
+- **Exception tiles:**
+  - **Backordered orders:** orders waiting for stock.
+  - **Bins on hold:** bins waiting for a count; nothing new is reserved from them.
+  - **Replacements waiting:** short-picked units with no stock anywhere to re-pick from.
+- **Stock by SKU:** searchable by SKU prefix.
+- **Recent movements:** the ledger. Each change to stock in a bin says why it happened (stow, pick, or an adjustment from a count) and what the SKU's total was afterwards.
+- **Backorders:** waiting orders, oldest first.
+
+#### Orders
+
+- **Tiles:** totals by status, orders placed per minute, and the oldest order still waiting for stock.
+- **Status tabs:** placed, backordered, allocated, picking, picked, packed, shipped.
+- **Expanding an order** shows its whole story:
+  - the lines ordered, with product names;
+  - what was short, if it was backordered;
+  - which bins each line was reserved in;
+  - the picker and every tote it went into;
+  - any short picks being re-picked from other bins (marked with a *Short pick* badge on the row);
+  - its packages: box, carrier, tracking number, weight, and the trailer it left on.
+
+#### Picking and the Pick station
+
+**Picking** is the supervisor's view:
+
+- **Tiles:** orders and units waiting to be picked, how long the oldest has waited, pickers on the floor, units picked per minute, and short picks (orders waiting for replacement stock, and how many have none anywhere).
+- **Active pick lists:** each picker's progress, tote by tote.
+- **Completed lists and recent picks.** A short pick shows how many were found ("Short · 1 found").
+
+The **Pick station** is a picker's handheld:
+
+1. **Get pick list.** You get up to 8 whole orders, each in its own tote on your cart, with every bin visit sorted into one walk through the building.
+2. **Go to the bin** shown in large type. The screen shows the product and SKU, how many to pick, and which tote to put them in.
+3. **Scan the bin or the item** (or press **Picked**). The pick is confirmed and the next bin appears. **Next on the route** shows what's coming, and the **Cart** panel shows each tote filling up.
+4. **If the bin doesn't have enough**, press **Can't find all**. Either enter how many you did find and press **Report N found**, or press **Bin empty (0)** if there were none. A banner confirms that the missing units will be re-picked from another bin and this bin will be counted. The task shows in amber as "1/3 found".
+5. **Pick list complete** shows a summary, including any units short. Then **Get next pick list**.
+
+#### ICQA and the Count station
+
+**ICQA** (inventory control and quality assurance) is where the books are kept honest:
+
+- **Tiles:** counts to do and in progress, counts done in the last hour, accuracy (the share of counts that matched the books), and units written off or found.
+- **Counts to do:** each bin and SKU waiting to be counted, how many short picks it covers and how long it has waited. The bin stays on hold until it's counted.
+- **Recently counted:** what was counted against what the books said, and the variance (red for units lost, green for units found).
+- **Re-picks waiting for stock:** orders whose short-picked units can't be re-picked anywhere yet.
+
+The **Count station** is a counter's handheld:
+
+1. **Get count.** You get the oldest count waiting.
+2. **Go to the bin** and confirm you're there: scan the bin label, or press **I'm at the bin**. A wrong bin is caught.
+3. **Count every unit of the item** and enter the number (or press **Bin empty (0)**). The count is **blind**: the station never shows how many the books expect, so the count can't be nudged towards the expected answer. The box starts empty, so you can't submit by accident.
+4. **Submit count.** A moment later the station shows what inventory did with it: "Inventory corrected by −2" or "Count matched the books". The bin is released, and orders waiting for that item are retried.
+5. **Get next count.**
+
+#### Packing and the Pack station
+
+**Packing** shows the queue:
+
+- **Tiles:** orders and units waiting to be packed, packers working, orders and packages per minute, and how long the oldest order has waited.
+- **Which boxes have been used in the last hour.**
+- **Orders being packed, and who has them.**
+- **The waiting queue, and recent packages:** box, carrier, tracking number, weight, and fragile or hazmat flags.
+
+The **Pack station** is a packer's bench:
+
+1. **Get next order.** You get the oldest picked order.
+2. **Bring the totes.** Every tote the order was picked into is listed with its items (two or more if part of it was re-picked after a short pick). Scan each tote, or press **Here** next to it. A tote from another order is caught.
+3. **Pack.** Once every tote is in, the station shows the boxes to use. For example, "Package 1 of 2: Box C (450×350×250 mm)", with exactly what goes in it, its estimated weight and carrier. A **Fragile: add padding** or **Hazmat label** note appears where needed.
+4. **Packed — print labels.** A label appears for each package: carrier, tracking number, order, weight and box. The packages go on the conveyor to shipping.
+5. **Get next order.**
+
+#### Shipping
+
+The dock:
+
+- **Tiles:** packages and trailers at the doors, packed orders still waiting for a trailer, and orders, packages and trailers that left in the last hour.
+- **One card per dock door** (postal, parcel, freight) with the trailer loading there. Each card shows how full it is (packages out of capacity), its weight, and a countdown to when it leaves.
+  - **Dispatch now** sends a trailer off early, for example when the carrier arrives.
+  - A trailer also leaves by itself when it's full, or when its time at the door is up.
+- **Recent departures:** each trailer with its door, packages, weight and why it left (full, scheduled or dispatched). Click a trailer to see every package on it.
+
+#### Catalog
+
+Every product: SKU, name, size, weight, storage temperature, handling (fragile, hazmat) and the version of its details. Searchable by name or SKU.
+
+#### Kafka
+
+Every topic and partition: how far each consumer group has got and how far behind it is (lag = latest offset − committed offset). Use it to see which service is falling behind and on which partition.
 
 ### Running in a container platform
 

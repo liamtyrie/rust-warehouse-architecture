@@ -9,8 +9,8 @@ Dashboard:
   kubectl -n {{ .Release.Namespace }} get pods
   kubectl -n {{ .Release.Namespace }} logs deploy/stow-service -f
 
-Simulate a shift at the dock:
-  helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reuse-values --set dockSimulator.enabled=true
+Run the building (trucks, staff and customers in scaled real time):
+  helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reuse-values --set warehouseSim.enabled=true
 
 Operations (topics, dead-letter queues):
   kubectl -n {{ .Release.Namespace }} exec deploy/stow-service -- warehouse-ops dlq list

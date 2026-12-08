@@ -1,7 +1,9 @@
-//! Stow (put-away): consumes `ItemsReceived`, chooses bins, and publishes `ItemStowed`. Units
-//! that can't be placed go to Problem Solve (`ProblemReported`); units Problem Solve releases
-//! for restow (`ProblemResolved`) come back through the same logic. Bin space is freed as stock
-//! is picked (`ItemPicked`) and corrected when a count adjusts the books (`StockAdjusted`).
+//! Stow (put-away). Received units arrive in totes (`ItemsReceived`); units Problem Solve
+//! releases for restow (`ProblemResolved`) come back in totes too. Stowers claim totes at stow
+//! stations over HTTP ([`station`]) and empty them into the bins stow suggests, publishing
+//! `ItemStowed` as each put-away is confirmed. Units no bin can take go to Problem Solve
+//! (`ProblemReported`). Bin space is freed as stock is picked (`ItemPicked`) and corrected when a
+//! count adjusts the books (`StockAdjusted`).
 //!
 //! The outbox relay runs in-process alongside the consumers. They only share the database, so
 //! the relay could equally be split out into its own service like `inbound-relay`.
@@ -10,7 +12,7 @@
 //! can't race each other syncing the layout):
 //! - `setup`: indexes, Kafka topics, and syncing bins with the site layout. Re-run whenever the
 //!   layout changes.
-//! - `run` (default): stow until shut down.
+//! - `run` (default): take in totes and serve stow stations until shut down.
 //!
 //! Environment: `WAREHOUSE_CONFIG` (layout file), `HEALTH_PORT` (default 8093), plus the usual
 //! `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`, `RUST_LOG`.
@@ -21,6 +23,7 @@ mod catalog;
 mod handler;
 mod model;
 mod picks;
+mod station;
 
 use std::process::ExitCode;
 
@@ -111,12 +114,17 @@ async fn setup() -> Result<(), BoxError> {
     }
     let report = bins::sync_layout(handler.bins(), handler.bays(), &layout).await?;
     handler.bins().create_indexes(bins::indexes()).await?;
+    handler
+        .totes()
+        .create_indexes(StowHandler::tote_indexes())
+        .await?;
     db.collection::<model::StowedItem>("stowed_items")
         .create_indexes([
             IndexModel::builder().keys(doc! { "receipt_id": 1 }).build(),
             IndexModel::builder().keys(doc! { "sku": 1 }).build(),
             // Recent put-aways, for the dashboard.
             IndexModel::builder().keys(doc! { "stowed_at": -1 }).build(),
+            IndexModel::builder().keys(doc! { "tote_id": 1 }).build(),
         ])
         .await?;
     tracing::info!(
@@ -167,7 +175,7 @@ async fn run() -> Result<(), BoxError> {
         &kafka,
         topics::PROBLEM_RESOLVED,
         RESTOW_CONSUMER_GROUP,
-        Box::new(RestowHandler(handler)),
+        Box::new(RestowHandler(handler.clone())),
         producer.clone(),
     )?;
     // Picked stock frees its bin space.
@@ -218,7 +226,7 @@ async fn run() -> Result<(), BoxError> {
             Component::new(
                 "health",
                 health.serve_with(
-                    api::routes(db),
+                    api::routes(db).merge(station::routes(handler)),
                     port_from_env(HEALTH_PORT),
                     shutdown.clone(),
                 ),

@@ -22,7 +22,7 @@ Using Mongo Change Streams, we can wait for entries in the Outbox table, which w
 
 The inbound shipments outbox service will then send an event in the fulfillment request topic, stating a product is waiting to be checked and fulfilled.
 
-Currently, this runs from a CSV instead of someone calling an API with a new product scan. This will eventually be implemented as a front-end app, where users can scan a QR code that contains all of the info of the product that has been delivered.
+Today trucks arrive at inbound doors, their cases are unloaded onto the dock, and receivers scan each case into a tote, either at the dashboard's Receive station or by the simulated staff of `warehouse-sim`. See [Receiving and stow](#receiving-and-stow).
 
 ### How the outbox works
 
@@ -45,8 +45,8 @@ crates/                    shared libraries
   common-runtime/          process plumbing: logging, SIGTERM shutdown, health endpoints
 services/                  long-running processes
   catalog-service/         product master data → ProductDetailsChanged
-  inbound-relay/           publishes the inbound outbox (ItemsReceived) to Kafka
-  stow-service/            ItemsReceived → random stow into a bin that fits → ItemStowed
+  inbound-relay/           receiving: trucks at doors, cases onto the dock, cases into totes → ItemsReceived
+  stow-service/            totes from receive → a stower is sent to a random bin that fits → ItemStowed
   inventory-service/       stock movements → balances + append-only ledger → StockLevelChanged
   problem-solve-service/   cases for damaged or unplaceable stock; a person decides what happens
   order-service/           customer orders over HTTP → OrderPlaced; tracks allocation and picking
@@ -56,16 +56,14 @@ services/                  long-running processes
   ship-service/            packages onto carriers' trailers at the dock doors → departures → OrderShipped
   warehouse-api/           read-only backend for the dashboard; also serves it
 tools/
-  dock-simulator/          simulates associates scanning deliveries → receipts + ItemsReceived
-  order-simulator/         places customer orders over HTTP, like a website's checkout
-  pick-simulator/          pickers claiming and walking pick lists (with some short picks), and ICQA counters
-  pack-simulator/          packers at pack stations
+  warehouse-sim/           the whole building in scaled real time: trucks, staff on shifts, customers
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
 config/warehouse.toml      the site layout (one file per warehouse)
+config/warehouse-sim.toml  the simulation: clock speed, truck and order curves, shifts, task durations
 seed/                      products.csv (catalog feed), inbound-stock.csv (delivery manifest)
 deploy/compose/            local MongoDB replica set, Kafka, Schema Registry, Kafka UI, Zipkin
 deploy/kind/               local Kubernetes: kind cluster, Kafka (Strimzi), MongoDB (operator), KEDA, up.sh
-deploy/helm/warehouse/     Helm chart for the services, setup Jobs and simulators
+deploy/helm/warehouse/     Helm chart for the services, setup Jobs and the simulation
 Dockerfile                 one image containing every service and tool
 client/                    dashboard (Vue 3, Vite, shadcn-vue)
 docs/                      diagrams
@@ -74,10 +72,10 @@ docs/                      diagrams
 | Topic | Producer | Consumers |
 |---|---|---|
 | `catalog.product-details-changed` | catalog | stow, orders, packing (local product copies) |
-| `inbound.items-received` | dock-simulator (via inbound-relay) | stow |
+| `inbound.items-received` | inbound-relay (receive) | stow |
 | `stow.item-stowed` | stow | inventory |
 | `inventory.stock-level-changed` | inventory | (none yet) |
-| `problem-solve.reported` | dock-simulator (via inbound-relay), stow | problem solve |
+| `problem-solve.reported` | inbound-relay (receive), stow | problem solve |
 | `problem-solve.resolved` | problem solve | stow (restows) |
 | `orders.order-placed` | orders | inventory (allocation) |
 | `inventory.order-allocations` | inventory | orders, picking |
@@ -93,12 +91,23 @@ Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `wareh
 
 Services never call each other. When one needs another's data, it keeps its own copy built from events. For example, stow keeps a copy of the product catalog. Product events carry the full product and a version number, so the copy stays correct even when events are replayed or arrive out of order.
 
+### Receiving and stow
+
+Stock reaches a bin in four steps, each done by a person (at a dashboard station, or simulated):
+
+1. **A truck arrives** with a manifest of cases (`POST /api/trucks` on inbound-relay). It backs onto a free inbound door (`IN-01`…, `INBOUND_DOORS`, default 4) or waits in the **yard** until one frees up. A unique index on the door keeps two trucks from taking the same one.
+2. **Unloaders** pull its cases off one at a time onto the dock floor (`POST /api/trucks/{id}/unload`). When the last case is off, the truck leaves and the longest-waiting truck in the yard takes the door.
+3. **Receivers** take the case that's waited longest on the dock (`POST /api/cases/claim`), open it, scan its units into a **tote**, and set aside any damaged ones (`POST /api/cases/{id}/receive` with the tote's barcode and the damaged count). The receipt, `ItemsReceived` (naming the tote) and, for damaged units, `ProblemReported` are written in one transaction.
+4. **Stowers** take the tote that's waited longest (`POST /api/stow-totes/claim` on stow-service). Stow suggests a bin for the next item, chosen by the [put-away rules](#configuring-a-site), and **reserves the space** so two stowers are never sent to the same last bit of room. The stower walks there and scans the bin, then the item (`POST /api/stow-totes/{trip}/stow`). Only then is the put-away recorded and `ItemStowed` published, so inventory can sell it. A wrong bin or item is refused with what was expected. Then comes the next suggestion, until the tote is empty. Units no bin can take are reported to Problem Solve as they come up, and the station lists them as "take to Problem Solve".
+
+Physical totes are reused, so stow tracks each **trip** of a tote (filled at receive, emptied by a stower) separately. Only one trip per tote is open at a time. Units Problem Solve sends back for restow arrive in a tote of their own (`PS-…`) and go through the same stations.
+
 ### Problem Solve
 
 Some stock can't go straight from the dock to a bin. As in an Amazon building, it's taken to **Problem Solve**, where a person decides what happens to it:
 
-- **Damaged on arrival.** When a carton is opened at receive, some units may be damaged. They're recorded on the receipt and reported to Problem Solve. The rest of the scan carries on to stow, all in the same transaction.
-- **Nowhere to put it.** Stow puts away what fits and reports the rest: either the suitable bins are full (`no_space`), or no location in the layout could ever take the product (`no_compatible_location`). This also happens in one transaction, so a partly stowed delivery never loses units. Before Problem Solve existed, these deliveries were retried and then dead-lettered.
+- **Damaged on arrival.** When a receiver opens a case, some units may be damaged. They're recorded on the receipt and reported to Problem Solve. The rest go into the tote for stow, all in the same transaction.
+- **Nowhere to put it.** When a stower reaches units that no bin can take, stow reports them: either the suitable bins are full (`no_space`), or no location in the layout could ever take the product (`no_compatible_location`). The report and the tote's update happen in one transaction, so no units are lost.
 
 Each report opens a case in `problem-solve-service`. Cases are resolved from the dashboard's Problem Solve page, or with `POST /api/cases/{id}/resolve`:
 
@@ -112,7 +121,7 @@ The dashboard also has a **scan station** (`/problem-solve/scan`), which works l
 A case can only be resolved once; a second attempt gets `409`. Every unit received is accounted for:
 
 ```
-received = stowed + open in Problem Solve + resolved out of the building (anything but restow)
+received = stowed + waiting in totes + open in Problem Solve + resolved out of the building (anything but restow)
 ```
 
 ### Orders and allocation
@@ -245,24 +254,27 @@ cargo run -p icqa-service
 cargo run -p pack-service
 TRAILER_CAPACITY=25 TRAILER_DEPARTURE_SECS=60 cargo run -p ship-service   # small, frequent trailers
 
-# Then simulate a shift at the dock (omit SCAN_DELAY_MS for realistic pacing;
-# DAMAGE_RATE is the share of scans with damaged units, default 0.02)
-SCAN_DELAY_MS=0 cargo run -p dock-simulator
-
-# Place customer orders (ORDERS=0 keeps going until stopped)
-ORDERS=500 RATE=20 cargo run -p order-simulator
-
-# Send pickers out (they go home after IDLE_EXIT_SECS with nothing to pick).
-# SHORT_RATE is the share of picks that come up short (default 0.03); COUNTERS ICQA
-# counters (default 1) count the flagged bins and go home after the pickers.
-PICKERS=6 PICK_SECS=0.2 SHORT_RATE=0.05 COUNTERS=2 cargo run -p pick-simulator
-
-# Pack what's been picked (ship-service loads and dispatches trailers by itself)
-PACKERS=3 PACK_SECS=0.5 cargo run -p pack-simulator
+# Then open the building: trucks, staff on shifts and customers, in scaled real time
+# (see "The simulation" below). SIM_SPEED=60 runs a day in 24 minutes.
+cargo run -p warehouse-sim
+SIM_SPEED=60 SIM_HOURS=4 cargo run -p warehouse-sim   # four busy hours, quickly
 
 # Watch a topic
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
 ```
+
+### The simulation
+
+`warehouse-sim` runs the whole building from one file, [`config/warehouse-sim.toml`](config/warehouse-sim.toml). Nothing is dumped in at once: every task takes realistic time, and the building follows a day.
+
+- **A scaled clock.** Durations are real ones (15 s to pull a case off a truck, 30 s to walk to the next pick, 40 s plus 6 s a unit to pack an order), and each task varies by ±30%. `clock.speed` runs simulated time faster than real time: 1 is real time, 10 (the default) runs a day in 2.4 hours, and 60 runs one in 24 minutes. `clock.start` sets the time of day the run starts at (default 06:00), and `clock.hours` sets how long it runs.
+- **The day's rhythm.** Trucks arrive at an average rate for each hour of the day (`inbound.trucks_per_hour`, daytime only), each carrying 15 to 35 cases of a few products from the manifest. Customers order at a rate for each hour (`orders.per_hour`), quiet overnight and peaking in the evening, with a few best sellers and a long tail. Both are random (Poisson) arrivals, so they bunch up and thin out the way real ones do.
+- **Staff on shifts.** `[[shifts]]` say how many unloaders, receivers, stowers, pickers, counters and packers work each shift (Days, Lates and Nights by default). When a shift ends, its extra workers finish the task in hand and go home, so queues build and drain as staffing changes.
+- **Things go wrong.** `work.damage_rate` of units are damaged when a case is opened, and `work.short_pick_rate` of picks come up short and send a counter to the bin.
+
+The simulated staff use the same HTTP APIs as the dashboard's stations, so you can work at a station alongside them. Every simulated hour it logs running totals (trucks, cases, units stowed, orders, picks, packages). Environment variables override the file: `SIM_SPEED`, `SIM_HOURS`, `CATALOG_CSV`, `INBOUND_CSV`, and each service's base URL (`INBOUND_API`, `STOW_API`, `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`). A file path given as the first argument, or `SIM_CONFIG`, chooses another config.
+
+Shipping needs no simulated staff: ship-service loads trailers and sends them off by itself.
 
 ### Dashboard
 
@@ -292,14 +304,14 @@ The sidebar lists them in the order work flows through the building, each statio
 - **Live data.** Pages refresh every 3 seconds; the top bar shows when they last did. There's a light and a dark theme (the sun icon).
 - **Stations are built for a barcode scanner.** The scan box always has focus. A handheld scanner "types" the barcode and presses Enter, which is all a scan is here. Every scan has a button next to it that does the same thing, for when a label won't scan (or you're using a mouse).
 - **Wrong scans are caught before anything changes.** Scanning the wrong bin, tote or item says what you scanned and what was expected ("That's bin P9-WRONG-Z; this pick is from bin P1-K20-C."). Nothing is sent to the service.
-- **Operator ids.** Each station asks who you are (picker, counter, packer) and remembers it in that browser. Work you've claimed stays yours: closing the tab, or a crashed handheld, loses nothing. Claiming again with the same id hands back the same work. **Sign out** only clears the id from the browser.
+- **Operator ids.** Each station asks who you are (receiver badge, stower, picker, counter, packer) and remembers it in that browser. Work you've claimed stays yours: closing the tab, or a crashed handheld, loses nothing. Claiming again with the same id hands back the same work. **Sign out** only clears the id from the browser.
 - **"Nothing to do"** is a normal answer. When there's no work waiting, a station says so and you can try again later.
 - **This session.** Each station keeps a running list of what you've done since opening it.
 
 #### One order's journey, screen by screen
 
-1. **Stock arrives.** `dock-simulator` scans deliveries at the dock (there's no receiving screen to type into). **Receiving** shows the scans, and where stow put each item a moment later. Damaged units and items with nowhere to go appear in **Problem Solve**.
-2. **A customer orders.** Orders come in over the API (`order-simulator`, or anything that `POST`s to `/api/orders`, like a website's checkout). **Orders** shows each one as inventory either reserves stock in specific bins (*allocated*) or can't yet (*backordered*, filled automatically when stock arrives).
+1. **Stock arrives.** A truck backs onto an inbound door and its cases are unloaded onto the dock; **Receiving** shows the doors, the yard and the cases waiting. A receiver opens a case at the **Receive station** and scans its units into a tote. **Stowing** shows the totes waiting, and a stower empties each one at the **Stow station**, into the bins stow suggests. Damaged units and items with nowhere to go appear in **Problem Solve**.
+2. **A customer orders.** Orders come in over the API (`warehouse-sim`'s customers, or anything that `POST`s to `/api/orders`, like a website's checkout). **Orders** shows each one as inventory either reserves stock in specific bins (*allocated*) or can't yet (*backordered*, filled automatically when stock arrives).
 3. **A picker picks it** at the **Pick station**, walking the bins in order and putting each order's items in its own tote. A bin that's short sends the bin to **ICQA**, where a counter counts it at the **Count station**.
 4. **A packer packs it** at the **Pack station**: scan the totes, pack the recommended boxes, print the labels.
 5. **It leaves on a trailer.** **Shipping** shows each carrier's trailer filling up at its door and leaving. **Orders** then shows the order as *shipped*, with each package's tracking number and trailer.
@@ -313,9 +325,32 @@ Below that:
 - **Services:** one card per service, showing its health checks (MongoDB, Kafka, topics) and its outbox backlog.
 - **Event pipeline:** every topic in flow order, who publishes it, and each consumer group's lag. A group falling behind is highlighted.
 
-#### Receiving
+#### Receiving and the Receive station
 
-Receipts and units received (in total and in the last hour), damaged units, the latest dock scans, and the latest stows (which bin each item went to).
+**Receiving** is the inbound dock:
+
+- **Tiles:** trucks at doors and in the yard, cases on trucks and on the dock, receivers working, units received in the last hour, damaged units, and how long the oldest case has waited.
+- **One card per inbound door**, with the truck there and two progress bars: cases unloaded, and cases received. A door with no truck says so.
+- **The yard:** trucks waiting for a door, and for how long.
+- **On the dock:** cases unloaded and waiting for a receiver, oldest first, with their age.
+- **Recent receipts:** each case received, with its tote and any damaged units.
+
+The **Receive station** (`/receiving/station`) is a receiver's bench:
+
+1. Enter your badge number and press **Get next case**. You get the case that's waited longest on the dock (or the one you already have open). It shows the product, how many units the case should hold, and which truck and shipment it came on.
+2. Scan the tote you're putting the units into.
+3. Enter any damaged units (they go to Problem Solve), and press **Received**. The tote goes to stow.
+
+#### Stowing and the Stow station
+
+**Stowing** shows totes waiting for a stower (what's in them and how long they've waited), totes being stowed (who has them, how far they've got, and the bin they're heading to), recently finished totes (including any units sent to Problem Solve), and recent put-aways: which bin each item went into, from which tote, and who put it there.
+
+The **Stow station** (`/stow/station`) is a stower's handheld:
+
+1. Enter your stower id and press **Get next tote**.
+2. The screen shows the next item and the bin to put it in: bin id, floor, zone, aisle, bay and shelf, and how many units go there.
+3. Walk there and **scan the bin**, then **scan the item**. The wrong bin or item is caught before anything changes. The right item records the put-away, and the screen moves on to the next one.
+4. Units no bin could take are listed under **Take to Problem Solve**. When the tote is empty, get the next one.
 
 #### Problem Solve and the Scan station
 
@@ -458,24 +493,10 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
 deploy/kind/up.sh                     # cluster, operators (Strimzi, MongoDB, KEDA), Kafka, MongoDB, image, chart
 kubectl -n warehouse get pods
 
-# Simulate a shift at the dock (raise docks/shifts to generate load and watch stow scale)
+# Open the building: a simulated day at 10× (warehouseSim.speed, .hours)
 helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
-  --set dockSimulator.enabled=true --set dockSimulator.docks=4 --set dockSimulator.shifts=20
-kubectl -n warehouse get hpa -w
-kubectl -n warehouse logs job/dock-simulator-<revision> -f
-
-# Place a burst of customer orders
-helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
-  --set orderSimulator.enabled=true --set orderSimulator.orders=1000 --set orderSimulator.rate=20
-
-# And a shift of pickers, with ICQA counters for their short picks
-helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
-  --set pickSimulator.enabled=true --set pickSimulator.pickers=8 \
-  --set pickSimulator.shortRate=0.05 --set pickSimulator.counters=2
-
-# Then packers (trailers leave on their own: services.ship-service.env sets capacity and timing)
-helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
-  --set packSimulator.enabled=true --set packSimulator.packers=4
+  --set warehouseSim.enabled=true --set warehouseSim.speed=60
+kubectl -n warehouse logs job/warehouse-sim-<revision> -f
 
 kubectl --context kind-warehouse -n warehouse port-forward svc/warehouse-api 8090   # dashboard: http://localhost:8090
 kubectl -n warehouse exec deploy/stow-service -- warehouse-ops dlq list

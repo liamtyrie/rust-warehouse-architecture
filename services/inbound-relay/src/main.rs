@@ -1,14 +1,18 @@
-//! Relay for the inbound outbox: publishes committed `ItemsReceived` events (and
+//! Receiving: the inbound dock (trucks at doors, cases unloaded onto the dock, cases received
+//! into totes; see [`dock`]) and the relay for its outbox, which publishes `ItemsReceived` (and
 //! `ProblemReported` for units damaged on arrival) to Kafka.
 //!
-//! Runs as its own process so receiving keeps working (events simply queue up in MongoDB) even
-//! if Kafka or the relay is down. Running several copies is safe: records are claimed with a
-//! lease, so each is published by one relay at a time.
+//! Receiving keeps working if Kafka is down: events simply queue up in MongoDB. Running several
+//! copies is safe: outbox records are claimed with a lease, so each is published by one relay
+//! at a time, and every dock change is a conditional update or a transaction.
 //!
-//! Subcommands: `setup` (outbox and receipt indexes, topics; run once as a Job) and `run` (the default).
-//! Environment: `HEALTH_PORT` (default 8092), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
+//! Subcommands: `setup` (outbox, receipt, truck and case indexes, topics; run once as a Job) and
+//! `run` (the default).
+//! Environment: `HEALTH_PORT` (default 8092), `INBOUND_DOORS` (default 4), `MONGODB_URI`,
+//! `KAFKA_BROKERS`, `LOG_FORMAT`.
 
 mod api;
+mod dock;
 
 use std::process::ExitCode;
 
@@ -24,7 +28,7 @@ const DB_NAME: &str = "warehouse_inbound";
 const HEALTH_PORT: u16 = 8092;
 
 #[derive(Parser)]
-#[command(about = "Publishes the inbound outbox to Kafka")]
+#[command(about = "Receiving: the inbound dock, and the relay for its outbox")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -69,6 +73,12 @@ async fn setup() -> Result<(), BoxError> {
                 .build(),
         )
         .await?;
+    db.collection::<dock::Truck>("trucks")
+        .create_indexes(dock::truck_indexes())
+        .await?;
+    db.collection::<dock::Case>("cases")
+        .create_indexes(dock::case_indexes())
+        .await?;
     TopicAdmin::new(&KafkaConfig::from_env())?
         .ensure_topics(&produces())
         .await?;
@@ -107,7 +117,10 @@ async fn run() -> Result<(), BoxError> {
             Component::new(
                 "health",
                 health.serve_with(
-                    api::routes(db),
+                    api::routes(db.clone()).merge(dock::routes(dock::Dock::new(
+                        Outbox::new(db),
+                        env_or("INBOUND_DOORS", 4),
+                    ))),
                     port_from_env(HEALTH_PORT),
                     shutdown.clone(),
                 ),
@@ -119,4 +132,11 @@ async fn run() -> Result<(), BoxError> {
         ],
     )
     .await
+}
+
+fn env_or(name: &str, default: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }

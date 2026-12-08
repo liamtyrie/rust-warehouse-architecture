@@ -228,7 +228,8 @@ impl UnitOfWork {
     }
 }
 
-pub(crate) fn is_duplicate_key(e: &mongodb::error::Error) -> bool {
+/// True if a write failed on a unique index.
+pub fn is_duplicate_key(e: &mongodb::error::Error) -> bool {
     const DUPLICATE_KEY: i32 = 11000;
     match e.kind.as_ref() {
         ErrorKind::Write(WriteFailure::WriteError(we)) => we.code == DUPLICATE_KEY,

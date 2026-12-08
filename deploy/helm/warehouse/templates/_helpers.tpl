@@ -54,7 +54,7 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end }}
 {{- end }}
 
-{{/* Pod spec for a one-off command (setup, import, dock simulator). Args: (dict "ctx" $ "command" list) */}}
+{{/* Pod spec for a one-off command (setup, import, the building simulation). Args: (dict "ctx" $ "command" list) */}}
 {{- define "warehouse.jobPod" -}}
 {{- $ := .ctx -}}
 restartPolicy: Never

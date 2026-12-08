@@ -13,7 +13,7 @@
 //!
 //! - **6** for the main flow topics: room for 1, 2, 3 or 6 instances to divide the work evenly,
 //!   and still cheap for a broker at this scale.
-//! - **3** for the catalog and Problem Solve: low volume.
+//! - **3** for the catalog, Problem Solve, pick exceptions and counts: low volume.
 //! - **1** for dead-letter topics: trickle volume, and one partition keeps failures in the order
 //!   they happened, which is easier to reason about when replaying.
 //!
@@ -41,6 +41,13 @@ pub const PROBLEM_RESOLVED: &str = "problem-solve.resolved";
 pub const ITEM_PICKED: &str = "picking.item-picked";
 /// Order-level picking progress: `OrderPickingStarted`, then `OrderPicked`.
 pub const ORDER_PICKING: &str = "picking.order-progress";
+/// Picks that didn't go to plan (`PickShorted`), keyed by bin.
+pub const PICK_EXCEPTIONS: &str = "picking.pick-exceptions";
+/// ICQA counts: `CountRequested` (the bin goes on hold), then `BinCounted`. Keyed by bin, so
+/// a bin's counts are applied in order.
+pub const BIN_COUNTS: &str = "icqa.bin-counts";
+/// Corrections to stock records made from counts (`StockAdjusted`), keyed by bin.
+pub const STOCK_ADJUSTMENTS: &str = "inventory.stock-adjustments";
 
 const DEAD_LETTER_SUFFIX: &str = ".dlq";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -104,6 +111,9 @@ pub fn main_topics() -> Vec<TopicSpec> {
         TopicSpec::new(PROBLEM_RESOLVED, 3, flow),
         TopicSpec::new(ITEM_PICKED, 6, flow),
         TopicSpec::new(ORDER_PICKING, 6, flow),
+        TopicSpec::new(PICK_EXCEPTIONS, 3, flow),
+        TopicSpec::new(BIN_COUNTS, 3, flow),
+        TopicSpec::new(STOCK_ADJUSTMENTS, 3, flow),
     ]
 }
 

@@ -32,7 +32,7 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
 
   <ErrorBanner v-if="summary.error.value" :error="summary.error.value" />
 
-  <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
     <StatTile label="Units on hand" :loading="summary.isPending.value" :value="fmt(summary.data.value?.units)" />
     <StatTile label="SKUs stocked" :loading="summary.isPending.value" :value="fmt(summary.data.value?.skus)" />
     <StatTile label="Bins occupied" :loading="summary.isPending.value" :value="fmt(summary.data.value?.bins_occupied)" />
@@ -47,6 +47,20 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
       :loading="summary.isPending.value"
       :value="fmt(summary.data.value?.backordered_orders)"
       :warn="(summary.data.value?.backordered_orders ?? 0) > 0"
+    />
+    <StatTile
+      label="Bins on hold"
+      :loading="summary.isPending.value"
+      :value="fmt(summary.data.value?.bins_on_hold)"
+      hint="Bin/SKU pairs waiting for a count"
+      :warn="(summary.data.value?.bins_on_hold ?? 0) > 0"
+    />
+    <StatTile
+      label="Replacements waiting"
+      :loading="summary.isPending.value"
+      :value="fmt(summary.data.value?.replacements_waiting)"
+      hint="Short-picked units with no stock to re-pick"
+      :alert="(summary.data.value?.replacements_waiting ?? 0) > 0"
     />
     <StatTile
       label="Movements / min"

@@ -1,7 +1,9 @@
-//! Turns allocated orders into pick tasks.
+//! Turns allocated orders, and replacements for short picks, into pick tasks.
 
 use async_trait::async_trait;
-use common_events::inventory::{OrderAllocated, OrderBackordered};
+use common_events::inventory::{
+    OrderAllocated, OrderBackordered, ReplacementAllocated, ReplacementBackordered,
+};
 use common_events::{DomainEvent, EventEnvelope};
 use common_kafka::{KafkaError, KafkaResult, MessageHandler};
 use common_outbox::Outbox;
@@ -67,6 +69,8 @@ impl AllocationIntake {
                     tote_id: None,
                     picker_id: None,
                     picked_at: None,
+                    found: None,
+                    replacement_id: None,
                 })
             })
             .filter(|t| t.quantity > 0)
@@ -96,6 +100,11 @@ impl AllocationIntake {
                 tasks: count,
                 tasks_picked: 0,
                 units,
+                units_picked: 0,
+                units_short: 0,
+                pending_replacements: 0,
+                awaiting_stock: false,
+                totes: Vec::new(),
                 allocated_at: DateTime::from_millis(order.allocated_at.timestamp_millis()),
                 correlation_id: incoming.correlation_id.clone(),
                 allocated_event_id: incoming.event_id.clone(),
@@ -118,6 +127,114 @@ impl AllocationIntake {
     }
 }
 
+impl AllocationIntake {
+    /// Units that were short have been reserved in other bins: add tasks for them. The order
+    /// goes back in the queue (if it isn't still on a list), to be picked into another tote.
+    async fn on_replacement(
+        &self,
+        incoming: &EventEnvelope<ReplacementAllocated>,
+    ) -> Result<(), String> {
+        let replacement = &incoming.payload;
+        let Some(mut uow) = self
+            .outbox
+            .begin_for_event(incoming)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(());
+        };
+        let Some(order) = self
+            .orders
+            .find_one(doc! { "_id": &replacement.order_id })
+            .session(uow.session())
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            uow.abort().await;
+            tracing::warn!(
+                order_id = replacement.order_id,
+                "Replacement for an unknown order"
+            );
+            return Ok(());
+        };
+
+        let tasks: Vec<PickTask> = replacement
+            .bins
+            .iter()
+            .filter(|b| b.quantity > 0)
+            .map(|bin| PickTask {
+                task_id: format!("{}:{}", replacement.replacement_id, bin.bin_id),
+                order_id: replacement.order_id.clone(),
+                sku: replacement.sku,
+                bin_id: bin.bin_id.clone(),
+                quantity: bin.quantity,
+                status: TaskStatus::Pending,
+                sequence: self.path.sequence(&bin.bin_id),
+                pick_list_id: None,
+                tote_id: None,
+                picker_id: None,
+                picked_at: None,
+                found: None,
+                replacement_id: Some(replacement.replacement_id.clone()),
+            })
+            .collect();
+        let units: u32 = tasks.iter().map(|t| t.quantity).sum();
+        let count = tasks.len() as u32;
+        if count > 0 {
+            self.tasks
+                .insert_many(tasks)
+                .session(uow.session())
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // Still on a list: it goes back to waiting when that list's part of it is done.
+        let status = match order.status {
+            OrderStatus::Short => OrderStatus::Waiting,
+            other => other,
+        };
+        self.orders
+            .update_one(
+                doc! { "_id": &order.order_id },
+                doc! {
+                    "$inc": {
+                        "tasks": i64::from(count),
+                        "units": i64::from(units),
+                        "pending_replacements": -1_i64,
+                    },
+                    "$set": {
+                        "status": mongodb::bson::to_bson(&status).map_err(|e| e.to_string())?,
+                        "awaiting_stock": false,
+                    },
+                },
+            )
+            .session(uow.session())
+            .await
+            .map_err(|e| e.to_string())?;
+        uow.commit().await.map_err(|e| e.to_string())?;
+        tracing::info!(
+            order_id = order.order_id,
+            replacement_id = replacement.replacement_id,
+            tasks = count,
+            units,
+            "Replacement ready to pick"
+        );
+        Ok(())
+    }
+
+    /// No stock for a replacement yet: note it, so the order shows as waiting for stock.
+    async fn on_replacement_backordered(&self, order_id: &str) -> Result<(), String> {
+        self.orders
+            .update_one(
+                doc! { "_id": order_id, "pending_replacements": { "$gt": 0 } },
+                doc! { "$set": { "awaiting_stock": true } },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        tracing::info!(order_id, "Replacement waiting for stock");
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl MessageHandler for AllocationIntake {
     async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
@@ -129,6 +246,18 @@ impl MessageHandler for AllocationIntake {
             }
             // Nothing to pick until it's allocated.
             OrderBackordered::EVENT_TYPE => Ok(()),
+            ReplacementAllocated::EVENT_TYPE => {
+                let typed: EventEnvelope<ReplacementAllocated> = serde_json::from_slice(payload)?;
+                self.on_replacement(&typed)
+                    .await
+                    .map_err(KafkaError::Handler)
+            }
+            ReplacementBackordered::EVENT_TYPE => {
+                let typed: EventEnvelope<ReplacementBackordered> = serde_json::from_slice(payload)?;
+                self.on_replacement_backordered(&typed.payload.order_id)
+                    .await
+                    .map_err(KafkaError::Handler)
+            }
             other => Err(KafkaError::Rejected(format!(
                 "unexpected event type {other}"
             ))),

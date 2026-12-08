@@ -52,6 +52,21 @@ const FLOW: &[(&str, &str, &[&str])] = &[
         "pick-service",
         &["order-service.picking"],
     ),
+    (
+        topics::PICK_EXCEPTIONS,
+        "pick-service",
+        &["inventory-service.pick-exceptions", "icqa-service"],
+    ),
+    (
+        topics::BIN_COUNTS,
+        "icqa-service",
+        &["inventory-service.counts"],
+    ),
+    (
+        topics::STOCK_ADJUSTMENTS,
+        "inventory-service",
+        &["stow-service.adjustments", "icqa-service.adjustments"],
+    ),
 ];
 
 /// Group whose position in a dead-letter topic marks what's been handled (`warehouse-ops`).

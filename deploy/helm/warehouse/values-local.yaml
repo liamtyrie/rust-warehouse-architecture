@@ -39,6 +39,9 @@ services:
   pick-service:
     replicas: 1
     healthPort: 8097
+  icqa-service:
+    replicas: 1
+    healthPort: 8098
 
 # React quickly so scaling is visible during a simulated shift.
 autoscaling:

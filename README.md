@@ -50,12 +50,13 @@ services/                  long-running processes
   inventory-service/       stock movements → balances + append-only ledger → StockLevelChanged
   problem-solve-service/   cases for damaged or unplaceable stock; a person decides what happens
   order-service/           customer orders over HTTP → OrderPlaced; tracks allocation and picking
-  pick-service/            allocated orders → pick lists in walking order → ItemPicked, OrderPicked
+  pick-service/            allocated orders → pick lists in walking order → ItemPicked, OrderPicked, PickShorted
+  icqa-service/            short picks → blind bin counts → BinCounted (inventory corrects its books)
   warehouse-api/           read-only backend for the dashboard; also serves it
 tools/
   dock-simulator/          simulates associates scanning deliveries → receipts + ItemsReceived
   order-simulator/         places customer orders over HTTP, like a website's checkout
-  pick-simulator/          pickers claiming and walking pick lists
+  pick-simulator/          pickers claiming and walking pick lists (with some short picks), and ICQA counters
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
 config/warehouse.toml      the site layout (one file per warehouse)
 seed/                      products.csv (catalog feed), inbound-stock.csv (delivery manifest)
@@ -79,8 +80,11 @@ docs/                      diagrams
 | `inventory.order-allocations` | inventory | orders, picking |
 | `picking.item-picked` | picking | inventory (stock out, reservation released), stow (bin space freed) |
 | `picking.order-progress` | picking | orders |
+| `picking.pick-exceptions` | picking | inventory (re-reserve short units), ICQA (raise a count) |
+| `icqa.bin-counts` | ICQA | inventory (hold the bin, then correct the books) |
+| `inventory.stock-adjustments` | inventory | stow (bin space corrected), ICQA (record the variance) |
 
-Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`, `warehouse_orders`, `warehouse_picking`).
+Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`, `warehouse_orders`, `warehouse_picking`, `warehouse_icqa`).
 
 Services never call each other. When one needs another's data, it keeps its own copy built from events. For example, stow keeps a copy of the product catalog. Product events carry the full product and a version number, so the copy stays correct even when events are replayed or arrive out of order.
 
@@ -139,7 +143,27 @@ reserved units = allocated units not yet picked
 units of each SKU in each bin: stow = inventory
 ```
 
-Short picks (the bin doesn't hold what the books say) are next, then packing and shipping.
+### Short picks and ICQA
+
+Sometimes a picker reaches a bin and it doesn't hold what the books say. They confirm what they did find, from 0 up to one less than the pick asked for (the station's "Can't find all"). That's a **short pick**: the units found go in the tote as usual (`ItemPicked`), and `PickShorted` reports the rest as missing. Then:
+
+- **Inventory** releases the missing units' reservation in that bin and reserves them again for the order, in other bins (`ReplacementAllocated`). If there's no stock to be had, the replacement waits (`ReplacementBackordered`). It's retried whenever stock of the SKU becomes available, ahead of new backorders, because its order is already partly picked.
+- **Picking** turns the replacement into new tasks. Once the order's part of the current list is done, the order goes back in the queue and its remaining units are picked into a second tote. The order is only `picked` (and `OrderPicked` lists every tote) when nothing is outstanding.
+- **ICQA** (inventory control and quality assurance) opens a count for the bin and SKU (`CountRequested`). Inventory puts the bin on hold, so nothing new is reserved there. Another short in the same place joins the open count. A counter claims it (`POST /api/counts/claim`), goes to the bin and counts **blind**: the count station never says how many to expect, so the count can't be biased. Submitting (`BinCounted`) makes inventory correct the bin's books to the count with an `adjustment` ledger entry, release the hold and retry anything waiting for the SKU. `StockAdjusted` then corrects stow's bin space, and ICQA records the variance (counted minus what the books said) and its accuracy.
+
+The hold is a counter rather than a flag. A hold and its release travel on the same topic with the bin as key, so they're applied in order, and two counts of the same bin each hold it until they're done.
+
+```
+units picked (short picks included) = pick movements in inventory's ledger
+adjustments in the ledger = the sum of count variances
+units short = units re-reserved = units short across counts
+bins on hold = open counts
+an order short-picked and then completed: every ordered unit in a tote, in 2+ totes
+```
+
+The simulator models no real shelves: when a picker shorts, the missing units are taken to be lost, so a simulated counter finds the books less the units reported short.
+
+Packing and shipping are next.
 
 ### Kafka topics
 
@@ -152,6 +176,7 @@ Topics are declared in [`crates/common-events/src/topics.rs`](crates/common-even
 | `problem-solve.reported`, `problem-solve.resolved` | 3 | 7 days |
 | `orders.order-placed`, `inventory.order-allocations` | 6 | 7 days |
 | `picking.item-picked`, `picking.order-progress` | 6 | 7 days |
+| `picking.pick-exceptions`, `icqa.bin-counts`, `inventory.stock-adjustments` | 3 | 7 days |
 | `<topic>.dlq` | 1 | 30 days |
 
 With 6 partitions, up to 6 instances of a service can share the work, and 1, 2, 3 or 6 instances split it evenly. Partitions are never added automatically, because adding them changes which partition each key maps to and breaks per-key ordering. Each service uses a single Kafka producer, shared by its outbox relay and its consumers' dead-lettering.
@@ -179,6 +204,7 @@ cargo run -p inventory-service -- setup
 cargo run -p problem-solve-service -- setup
 cargo run -p order-service -- setup
 cargo run -p pick-service -- setup
+cargo run -p icqa-service -- setup
 cargo run -p catalog-service -- import    # load seed/products.csv (or --csv <file>)
 
 # Each in its own terminal (`run` is the default subcommand)
@@ -189,6 +215,7 @@ cargo run -p inbound-relay
 cargo run -p problem-solve-service
 cargo run -p order-service
 cargo run -p pick-service
+cargo run -p icqa-service
 
 # Then simulate a shift at the dock (omit SCAN_DELAY_MS for realistic pacing;
 # DAMAGE_RATE is the share of scans with damaged units, default 0.02)
@@ -197,8 +224,10 @@ SCAN_DELAY_MS=0 cargo run -p dock-simulator
 # Place customer orders (ORDERS=0 keeps going until stopped)
 ORDERS=500 RATE=20 cargo run -p order-simulator
 
-# Send pickers out (they go home after IDLE_EXIT_SECS with nothing to pick)
-PICKERS=6 PICK_SECS=0.2 cargo run -p pick-simulator
+# Send pickers out (they go home after IDLE_EXIT_SECS with nothing to pick).
+# SHORT_RATE is the share of picks that come up short (default 0.03); COUNTERS ICQA
+# counters (default 1) count the flagged bins and go home after the pickers.
+PICKERS=6 PICK_SECS=0.2 SHORT_RATE=0.05 COUNTERS=2 cargo run -p pick-simulator
 
 # Watch a topic
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
@@ -237,6 +266,7 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
   | problem-solve-service | 8095 |
   | order-service | 8096 |
   | pick-service | 8097 |
+  | icqa-service | 8098 |
 
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
 - **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.
@@ -257,9 +287,10 @@ kubectl -n warehouse logs job/dock-simulator-<revision> -f
 helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
   --set orderSimulator.enabled=true --set orderSimulator.orders=1000 --set orderSimulator.rate=20
 
-# And a shift of pickers
+# And a shift of pickers, with ICQA counters for their short picks
 helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
-  --set pickSimulator.enabled=true --set pickSimulator.pickers=8
+  --set pickSimulator.enabled=true --set pickSimulator.pickers=8 \
+  --set pickSimulator.shortRate=0.05 --set pickSimulator.counters=2
 
 kubectl --context kind-warehouse -n warehouse port-forward svc/warehouse-api 8090   # dashboard: http://localhost:8090
 kubectl -n warehouse exec deploy/stow-service -- warehouse-ops dlq list

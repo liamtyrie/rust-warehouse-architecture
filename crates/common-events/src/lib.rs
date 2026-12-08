@@ -13,6 +13,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod catalog;
+pub mod icqa;
 pub mod inbound;
 pub mod inventory;
 pub mod orders;

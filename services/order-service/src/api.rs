@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use common_events::inventory::{AllocatedLine, Shortage};
+use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
 use common_events::orders::{OrderLine as EventLine, OrderPlaced};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxStats};
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::catalog::is_duplicate_key;
-use crate::model::{Order, OrderLine, OrderStatus, ProductName};
+use crate::model::{Order, OrderLine, OrderStatus, ProductName, ReplacementStatus};
 
 const MAX_LINES: usize = 50;
 const MAX_QUANTITY: u32 = 1_000;
@@ -73,6 +73,18 @@ struct OrderRow {
     picker_id: Option<String>,
     tote_id: Option<String>,
     picked_at: Option<String>,
+    totes: Vec<String>,
+    replacements: Vec<ReplacementRow>,
+}
+
+#[derive(Serialize)]
+struct ReplacementRow {
+    replacement_id: String,
+    sku: u64,
+    quantity: u32,
+    status: ReplacementStatus,
+    bins: Option<Vec<BinAllocation>>,
+    updated_at: String,
 }
 
 impl From<Order> for OrderRow {
@@ -89,6 +101,23 @@ impl From<Order> for OrderRow {
             picker_id: o.picker_id,
             tote_id: o.tote_id,
             picked_at: o.picked_at.map(iso),
+            totes: o.totes,
+            replacements: {
+                let mut rows: Vec<ReplacementRow> = o
+                    .replacements
+                    .into_iter()
+                    .map(|(replacement_id, r)| ReplacementRow {
+                        replacement_id,
+                        sku: r.sku,
+                        quantity: r.quantity,
+                        status: r.status,
+                        bins: r.bins,
+                        updated_at: iso(r.updated_at),
+                    })
+                    .collect();
+                rows.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
+                rows
+            },
         }
     }
 }
@@ -325,6 +354,8 @@ async fn try_place(
         picker_id: None,
         tote_id: None,
         picked_at: None,
+        totes: Vec::new(),
+        replacements: Default::default(),
     };
 
     let mut uow = outbox.begin().await?;

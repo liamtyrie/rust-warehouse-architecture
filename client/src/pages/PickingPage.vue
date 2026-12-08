@@ -62,6 +62,30 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
     />
   </div>
 
+  <div class="grid grid-cols-2 gap-3 lg:grid-cols-3">
+    <StatTile
+      label="Short orders"
+      :loading="summary.isPending.value"
+      :value="fmt(summary.data.value?.short_orders)"
+      hint="Short-picked, replacement not allocated yet"
+      :warn="(summary.data.value?.short_orders ?? 0) > 0"
+    />
+    <StatTile
+      label="Awaiting stock"
+      :loading="summary.isPending.value"
+      :value="fmt(summary.data.value?.awaiting_stock)"
+      hint="Short orders with no stock anywhere"
+      :alert="(summary.data.value?.awaiting_stock ?? 0) > 0"
+    />
+    <StatTile
+      label="Shorts / hour"
+      :loading="summary.isPending.value"
+      :value="fmt(summary.data.value?.shorts_last_hour)"
+      :hint="summary.data.value ? `${fmt(summary.data.value.units_short_last_hour)} units short in the last hour` : undefined"
+      :warn="(summary.data.value?.shorts_last_hour ?? 0) > 0"
+    />
+  </div>
+
   <div class="grid gap-4 lg:grid-cols-2">
     <!-- Active lists -->
     <Card class="gap-3">
@@ -80,7 +104,10 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
               <span class="font-mono font-medium">{{ list.picker_id }}</span>
               <span class="text-muted-foreground"> · {{ fmt(list.orders.length) }} tote(s) · started {{ age(list.created_at) }} ago</span>
             </span>
-            <span class="font-mono text-xs tabular-nums">{{ fmt(list.tasks_picked) }} / {{ fmt(list.tasks_total) }} picks</span>
+            <span class="font-mono text-xs tabular-nums">
+              {{ fmt(list.tasks_picked) }} / {{ fmt(list.tasks_total) }} picks
+              <span v-if="list.tasks_short" class="text-amber-600 dark:text-amber-400">· {{ fmt(list.tasks_short) }} short</span>
+            </span>
           </div>
           <Progress :model-value="pct(list.tasks_picked, list.tasks_total)" class="h-1.5" />
           <div class="flex flex-wrap gap-1">
@@ -89,10 +116,17 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
               :key="o.order_id"
               variant="outline"
               class="font-mono text-[11px]"
-              :class="o.tasks_picked === o.tasks ? 'border-teal-500/50 text-teal-700 dark:text-teal-300' : ''"
+              :class="
+                o.units_short > 0
+                  ? 'border-amber-500/50 text-amber-700 dark:text-amber-400'
+                  : o.tasks_picked === o.tasks
+                    ? 'border-teal-500/50 text-teal-700 dark:text-teal-300'
+                    : ''
+              "
               :title="`Order ${o.order_id}`"
             >
               {{ o.tote_id }} · {{ fmt(o.tasks_picked) }}/{{ fmt(o.tasks) }}
+              <template v-if="o.units_short"> · {{ fmt(o.units_short) }} short</template>
             </Badge>
           </div>
         </div>
@@ -114,6 +148,7 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
               <TableHead>Picker</TableHead>
               <TableHead class="text-right">Totes</TableHead>
               <TableHead class="text-right">Units</TableHead>
+              <TableHead class="text-right">Short</TableHead>
               <TableHead class="text-right">Took</TableHead>
             </TableRow>
           </TableHeader>
@@ -123,6 +158,12 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
               <TableCell class="font-mono text-xs">{{ list.picker_id }}</TableCell>
               <TableCell class="text-right font-mono tabular-nums">{{ fmt(list.orders.length) }}</TableCell>
               <TableCell class="text-right font-mono tabular-nums">{{ fmt(list.units_picked) }}</TableCell>
+              <TableCell
+                class="text-right font-mono tabular-nums"
+                :class="list.units_short ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'"
+              >
+                {{ fmt(list.units_short) }}
+              </TableCell>
               <TableCell class="text-right font-mono text-xs tabular-nums">
                 {{
                   list.completed_at
@@ -132,7 +173,7 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
               </TableCell>
             </TableRow>
             <TableRow v-if="completed.data.value && !completed.data.value.length">
-              <TableCell colspan="5" class="text-muted-foreground py-6 text-center">No completed pick lists yet.</TableCell>
+              <TableCell colspan="6" class="text-muted-foreground py-6 text-center">No completed pick lists yet.</TableCell>
             </TableRow>
           </TableBody>
         </Table>
@@ -144,7 +185,10 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
   <Card class="gap-3">
     <CardHeader>
       <CardTitle>Recent picks</CardTitle>
-      <CardDescription>Each one takes the units out of a bin and puts them in an order's tote.</CardDescription>
+      <CardDescription>
+        Each one takes the units out of a bin and puts them in an order's tote. A short pick found fewer than asked: the
+        rest are re-picked elsewhere and the bin is counted.
+      </CardDescription>
     </CardHeader>
     <CardContent>
       <ErrorBanner v-if="recent.error.value" :error="recent.error.value" />
@@ -157,23 +201,35 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
             <TableHead>SKU</TableHead>
             <TableHead>Product</TableHead>
             <TableHead class="text-right">Qty</TableHead>
+            <TableHead>Status</TableHead>
             <TableHead>Tote</TableHead>
             <TableHead>Order</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="p in recent.data.value" :key="p.task_id">
+          <TableRow v-for="p in recent.data.value" :key="p.task_id" :class="p.status === 'short' ? 'bg-amber-500/5' : ''">
             <TableCell class="text-muted-foreground text-xs" :title="dateTime(p.picked_at)">{{ time(p.picked_at) }}</TableCell>
             <TableCell class="font-mono text-xs">{{ p.picker_id }}</TableCell>
             <TableCell class="font-mono text-xs">{{ p.bin_id }}</TableCell>
             <TableCell class="font-mono text-xs">{{ p.sku }}</TableCell>
             <TableCell class="max-w-48 truncate">{{ names.get(p.sku) ?? '–' }}</TableCell>
-            <TableCell class="text-right font-mono tabular-nums">{{ fmt(p.quantity) }}</TableCell>
+            <TableCell class="text-right font-mono tabular-nums">
+              <template v-if="p.status === 'short'">
+                <span class="text-amber-600 dark:text-amber-400">{{ fmt(p.found ?? 0) }}</span>/{{ fmt(p.quantity) }}
+              </template>
+              <template v-else>{{ fmt(p.quantity) }}</template>
+            </TableCell>
+            <TableCell>
+              <Badge v-if="p.status === 'short'" variant="secondary" class="bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                Short · {{ fmt(p.found ?? 0) }} found
+              </Badge>
+              <Badge v-else variant="secondary" class="bg-teal-500/15 text-teal-700 dark:text-teal-300">Picked</Badge>
+            </TableCell>
             <TableCell class="font-mono text-xs">{{ p.tote_id }}</TableCell>
             <TableCell class="font-mono text-xs" :title="p.order_id">{{ shortId(p.order_id) }}</TableCell>
           </TableRow>
           <TableRow v-if="recent.data.value && !recent.data.value.length">
-            <TableCell colspan="8" class="text-muted-foreground py-6 text-center">Nothing picked yet.</TableCell>
+            <TableCell colspan="9" class="text-muted-foreground py-6 text-center">Nothing picked yet.</TableCell>
           </TableRow>
         </TableBody>
       </Table>

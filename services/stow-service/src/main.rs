@@ -1,6 +1,7 @@
 //! Stow (put-away): consumes `ItemsReceived`, chooses bins, and publishes `ItemStowed`. Units
 //! that can't be placed go to Problem Solve (`ProblemReported`); units Problem Solve releases
-//! for restow (`ProblemResolved`) come back through the same logic.
+//! for restow (`ProblemResolved`) come back through the same logic. Bin space is freed as stock
+//! is picked (`ItemPicked`) and corrected when a count adjusts the books (`StockAdjusted`).
 //!
 //! The outbox relay runs in-process alongside the consumers. They only share the database, so
 //! the relay could equally be split out into its own service like `inbound-relay`.
@@ -40,6 +41,7 @@ const CONSUMER_GROUP: &str = "stow-service";
 const CATALOG_CONSUMER_GROUP: &str = "stow-service.catalog";
 const RESTOW_CONSUMER_GROUP: &str = "stow-service.restow";
 const PICKS_CONSUMER_GROUP: &str = "stow-service.picks";
+const ADJUSTMENTS_CONSUMER_GROUP: &str = "stow-service.adjustments";
 const HEALTH_PORT: u16 = 8093;
 
 #[derive(Parser)]
@@ -82,6 +84,7 @@ fn topics() -> Vec<TopicSpec> {
             topics::PRODUCT_DETAILS_CHANGED,
             topics::PROBLEM_RESOLVED,
             topics::ITEM_PICKED,
+            topics::STOCK_ADJUSTMENTS,
         ],
     )
 }
@@ -175,6 +178,14 @@ async fn run() -> Result<(), BoxError> {
         Box::new(picks::PickHandler::new(outbox.clone())),
         producer.clone(),
     )?;
+    // Counts that corrected the books correct bin space too.
+    let adjustments_consumer = EventConsumer::new(
+        &kafka,
+        topics::STOCK_ADJUSTMENTS,
+        ADJUSTMENTS_CONSUMER_GROUP,
+        Box::new(picks::PickHandler::new(outbox.clone())),
+        producer.clone(),
+    )?;
     // Keeps the local product copy current. Separate consumer group, so catalog updates are
     // never stuck behind a slow stow.
     let catalog_consumer = EventConsumer::new(
@@ -216,6 +227,10 @@ async fn run() -> Result<(), BoxError> {
             Component::new("catalog consumer", catalog_consumer.start(&shutdown)),
             Component::new("restow consumer", restow_consumer.start(&shutdown)),
             Component::new("picks consumer", picks_consumer.start(&shutdown)),
+            Component::new(
+                "adjustments consumer",
+                adjustments_consumer.start(&shutdown),
+            ),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;
                 Ok::<_, BoxError>(())

@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use common_events::{
-    inventory::{MovementReason, StockLevelChanged},
+    icqa::{BinCounted, CountRequested},
+    inventory::{MovementReason, StockAdjusted, StockLevelChanged},
     orders::OrderPlaced,
-    picking::ItemPicked,
+    picking::{ItemPicked, PickShorted},
     stow::ItemStowed,
     DomainEvent, EventEnvelope,
 };
@@ -311,8 +312,8 @@ impl PickHandler {
         uow.commit().await?;
 
         if change.bin_on_hand < 0 {
-            // Picked more than the books said was there. Short picks will correct counts
-            // properly; until then, make it visible.
+            // Picked more than the books said was there: the books were wrong. A count will
+            // put them right; make it visible meanwhile.
             tracing::warn!(
                 sku = picked.sku,
                 bin_id = picked.bin_id,
@@ -348,5 +349,201 @@ impl MessageHandler for PickHandler {
         self.on_item_picked(&incoming)
             .await
             .map_err(|e| KafkaError::Handler(e.to_string()))
+    }
+}
+
+/// Short picks (`PickShorted`): the missing units' reservation is released and they're reserved
+/// again for the order elsewhere, or wait for stock.
+pub struct ShortHandler(pub InventoryHandler);
+
+impl ShortHandler {
+    async fn on_pick_shorted(
+        &self,
+        incoming: &EventEnvelope<PickShorted>,
+    ) -> Result<(), InventoryError> {
+        let inventory = &self.0;
+        let Some(mut uow) = inventory.outbox.begin_for_event(incoming).await? else {
+            return Ok(());
+        };
+        let status = inventory.allocations.replace(&mut uow, incoming).await?;
+        uow.commit().await?;
+
+        let short = &incoming.payload;
+        match status {
+            Some(RequestStatus::Allocated) => tracing::info!(
+                order_id = short.order_id,
+                sku = short.sku,
+                missing = short.missing(),
+                "Short pick replaced from another bin"
+            ),
+            Some(RequestStatus::Pending) => tracing::info!(
+                order_id = short.order_id,
+                sku = short.sku,
+                missing = short.missing(),
+                "Short pick waiting for stock"
+            ),
+            None => {}
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MessageHandler for ShortHandler {
+    async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
+        let incoming: EventEnvelope<PickShorted> = serde_json::from_slice(payload)?;
+        if incoming.event_type != PickShorted::EVENT_TYPE {
+            return Err(KafkaError::Rejected(format!(
+                "unexpected event type {}",
+                incoming.event_type
+            )));
+        }
+        if incoming.payload.missing() == 0 {
+            return Err(KafkaError::Rejected(
+                "short pick with nothing missing".into(),
+            ));
+        }
+        self.on_pick_shorted(&incoming)
+            .await
+            .map_err(|e| KafkaError::Handler(e.to_string()))
+    }
+}
+
+/// ICQA counts. `CountRequested` puts the bin + SKU on hold (nothing new is reserved there);
+/// `BinCounted` corrects the books to the count, releases the hold and retries anything
+/// waiting for the SKU.
+///
+/// Holds are a counter rather than a flag, so overlapping counts of the same bin each hold it
+/// until they're done.
+pub struct CountHandler(pub InventoryHandler);
+
+impl CountHandler {
+    async fn on_count_requested(
+        &self,
+        incoming: &EventEnvelope<CountRequested>,
+    ) -> Result<(), InventoryError> {
+        let inventory = &self.0;
+        let Some(mut uow) = inventory.outbox.begin_for_event(incoming).await? else {
+            return Ok(());
+        };
+        let request = &incoming.payload;
+        inventory
+            .bin_stock
+            .update_one(
+                doc! { "_id": BinStock::key(request.sku, &request.bin_id) },
+                doc! {
+                    "$inc": { "holds": 1_i64 },
+                    "$setOnInsert": {
+                        "sku": request.sku as i64,
+                        "bin_id": &request.bin_id,
+                        "on_hand": 0_i64,
+                        "reserved": 0_i64,
+                        "updated_at": DateTime::now(),
+                    },
+                },
+            )
+            .upsert(true)
+            .session(uow.session())
+            .await?;
+        uow.commit().await?;
+        tracing::info!(
+            bin_id = request.bin_id,
+            sku = request.sku,
+            count_id = request.count_id,
+            "Bin on hold for a count"
+        );
+        Ok(())
+    }
+
+    async fn on_bin_counted(
+        &self,
+        incoming: &EventEnvelope<BinCounted>,
+    ) -> Result<(), InventoryError> {
+        let inventory = &self.0;
+        let Some(mut uow) = inventory.outbox.begin_for_event(incoming).await? else {
+            return Ok(());
+        };
+        let count = &incoming.payload;
+        let key = BinStock::key(count.sku, &count.bin_id);
+        let books_before = inventory
+            .bin_stock
+            .find_one(doc! { "_id": &key })
+            .session(uow.session())
+            .await?
+            .map_or(0, |b| b.on_hand);
+        let counted = i64::from(count.counted);
+        let delta = counted - books_before;
+        if delta != 0 {
+            inventory
+                .apply_movement(
+                    &mut uow,
+                    incoming,
+                    count.sku,
+                    &count.bin_id,
+                    delta,
+                    MovementReason::Adjustment,
+                )
+                .await?;
+        }
+        inventory
+            .bin_stock
+            .update_one(
+                doc! { "_id": &key, "holds": { "$gt": 0 } },
+                doc! { "$inc": { "holds": -1_i64 } },
+            )
+            .session(uow.session())
+            .await?;
+        uow.publish(&EventEnvelope::caused_by(
+            StockAdjusted {
+                count_id: count.count_id.clone(),
+                sku: count.sku,
+                bin_id: count.bin_id.clone(),
+                books_before,
+                counted,
+                delta,
+                adjusted_at: Utc::now(),
+            },
+            incoming,
+        ))
+        .await?;
+        // The bin is back in play (and may hold more than we thought).
+        let filled = inventory
+            .allocations
+            .retry_backorders(&mut uow, count.sku, incoming)
+            .await?;
+        uow.commit().await?;
+
+        if !filled.is_empty() {
+            tracing::info!(sku = count.sku, orders = ?filled, "Waiting orders allocated after count");
+        }
+        tracing::info!(
+            bin_id = count.bin_id,
+            sku = count.sku,
+            books_before,
+            counted,
+            delta,
+            "Books corrected to count"
+        );
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MessageHandler for CountHandler {
+    async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
+        let incoming: EventEnvelope<serde_json::Value> = serde_json::from_slice(payload)?;
+        let result = match incoming.event_type.as_str() {
+            CountRequested::EVENT_TYPE => {
+                self.on_count_requested(&serde_json::from_slice(payload)?)
+                    .await
+            }
+            BinCounted::EVENT_TYPE => self.on_bin_counted(&serde_json::from_slice(payload)?).await,
+            other => {
+                return Err(KafkaError::Rejected(format!(
+                    "unexpected event type {other}"
+                )))
+            }
+        };
+        result.map_err(|e| KafkaError::Handler(e.to_string()))
     }
 }

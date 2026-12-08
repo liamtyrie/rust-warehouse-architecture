@@ -1,5 +1,5 @@
 {{- if .Values.pickSimulator.enabled }}
-# A shift of pickers. Named per release revision, like the other simulators, so each
+# A shift of pickers (and ICQA counters). Named per release revision, like the other simulators, so each
 # `helm upgrade --set pickSimulator.enabled=true` starts a fresh shift.
 apiVersion: batch/v1
 kind: Job
@@ -17,6 +17,8 @@ spec:
         app.kubernetes.io/name: pick-simulator
     spec:
       {{- $port := (index .Values.services "pick-service").healthPort }}
+      {{- $icqaPort := (index .Values.services "icqa-service").healthPort }}
+      {{- $invPort := (index .Values.services "inventory-service").healthPort }}
       {{- $s := .Values.pickSimulator }}
-      {{- include "warehouse.jobPod" (dict "ctx" . "name" "pick-simulator" "command" (list "pick-simulator") "extraEnv" (list (dict "name" "PICK_API" "value" (printf "http://pick-service:%v" $port)) (dict "name" "PICKERS" "value" (toString $s.pickers)) (dict "name" "PICK_SECS" "value" (toString $s.pickSecs)) (dict "name" "ORDERS_PER_LIST" "value" (toString $s.ordersPerList)) (dict "name" "IDLE_EXIT_SECS" "value" (toString $s.idleExitSecs)))) | nindent 6 }}
+      {{- include "warehouse.jobPod" (dict "ctx" . "name" "pick-simulator" "command" (list "pick-simulator") "extraEnv" (list (dict "name" "PICK_API" "value" (printf "http://pick-service:%v" $port)) (dict "name" "PICKERS" "value" (toString $s.pickers)) (dict "name" "PICK_SECS" "value" (toString $s.pickSecs)) (dict "name" "ORDERS_PER_LIST" "value" (toString $s.ordersPerList)) (dict "name" "IDLE_EXIT_SECS" "value" (toString $s.idleExitSecs)) (dict "name" "SHORT_RATE" "value" (toString $s.shortRate)) (dict "name" "COUNTERS" "value" (toString $s.counters)) (dict "name" "COUNT_SECS" "value" (toString $s.countSecs)) (dict "name" "ICQA_API" "value" (printf "http://icqa-service:%v" $icqaPort)) (dict "name" "INVENTORY_API" "value" (printf "http://inventory-service:%v" $invPort)))) | nindent 6 }}
 {{- end }}

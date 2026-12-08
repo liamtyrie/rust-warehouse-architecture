@@ -130,6 +130,14 @@ const nameOf = (order: Order, sku: number) =>
               <TableCell class="text-right font-mono tabular-nums">{{ fmt(totalUnits(order.lines)) }}</TableCell>
               <TableCell>
                 <Badge variant="secondary" :class="orderStatusTone[order.status]">{{ orderStatusLabel[order.status] }}</Badge>
+                <Badge
+                  v-if="order.replacements?.length"
+                  variant="outline"
+                  class="ml-1 border-amber-500/50 text-amber-700 dark:text-amber-400"
+                  :title="`${order.replacements.length} short pick(s) being re-picked`"
+                >
+                  Short pick
+                </Badge>
               </TableCell>
             </TableRow>
 
@@ -197,14 +205,62 @@ const nameOf = (order: Order, sku: number) =>
                   </p>
 
                   <!-- Picking -->
-                  <div v-if="order.tote_id || order.picker_id || order.picked_at" class="text-xs">
+                  <div v-if="order.tote_id || order.totes?.length || order.picker_id || order.picked_at" class="text-xs">
                     <div class="text-muted-foreground mb-1 font-medium uppercase">Picking</div>
-                    <div class="flex flex-wrap gap-x-4 gap-y-1">
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
                       <span v-if="order.picker_id">Picker <span class="font-mono">{{ order.picker_id }}</span></span>
-                      <span v-if="order.tote_id">Tote <span class="font-mono">{{ order.tote_id }}</span></span>
+                      <span v-if="order.totes?.length" class="flex flex-wrap items-center gap-1">
+                        {{ order.totes.length === 1 ? 'Tote' : 'Totes' }}
+                        <Badge v-for="tote in order.totes" :key="tote" variant="outline" class="font-mono text-[11px]">{{ tote }}</Badge>
+                      </span>
+                      <span v-else-if="order.tote_id">Tote <span class="font-mono">{{ order.tote_id }}</span></span>
                       <span v-if="order.picked_at">Picked {{ time(order.picked_at) }}</span>
                       <span v-else-if="order.status === 'picking'" class="text-muted-foreground">In progress</span>
                     </div>
+                  </div>
+
+                  <!-- Replacements for short picks -->
+                  <div v-if="order.replacements?.length" class="text-xs">
+                    <div class="text-muted-foreground mb-1 font-medium uppercase">Re-picks after a short pick</div>
+                    <table class="w-full">
+                      <thead class="text-muted-foreground">
+                        <tr>
+                          <th class="pb-1 text-left font-normal">SKU</th>
+                          <th class="pb-1 text-left font-normal">Product</th>
+                          <th class="pb-1 text-right font-normal">Units</th>
+                          <th class="pb-1 pl-2 text-left font-normal">Status</th>
+                          <th class="pb-1 text-left font-normal">From</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="r in order.replacements" :key="r.replacement_id" class="border-t">
+                          <td class="py-1 pr-2 font-mono">{{ r.sku }}</td>
+                          <td class="max-w-40 truncate py-1 pr-2">{{ nameOf(order, r.sku) }}</td>
+                          <td class="py-1 text-right font-mono tabular-nums">{{ fmt(r.quantity) }}</td>
+                          <td class="py-1 pl-2">
+                            <Badge
+                              variant="secondary"
+                              :class="
+                                r.status === 'allocated'
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                              "
+                              :title="`Updated ${time(r.updated_at)}`"
+                            >
+                              {{ r.status === 'allocated' ? 'Allocated' : 'Backordered' }}
+                            </Badge>
+                          </td>
+                          <td class="py-1">
+                            <div v-if="r.bins?.length" class="flex flex-wrap gap-1">
+                              <Badge v-for="bin in r.bins" :key="bin.bin_id" variant="outline" class="font-mono text-[11px]">
+                                {{ bin.bin_id }} × {{ fmt(bin.quantity) }}
+                              </Badge>
+                            </div>
+                            <span v-else class="text-muted-foreground">Waiting for stock</span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               </TableCell>

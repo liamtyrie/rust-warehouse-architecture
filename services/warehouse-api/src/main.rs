@@ -39,7 +39,8 @@ const DEFAULT_SERVICES: &str = "catalog-service=http://localhost:8091,\
     inventory-service=http://localhost:8094,\
     problem-solve-service=http://localhost:8095,\
     order-service=http://localhost:8096,\
-    pick-service=http://localhost:8097";
+    pick-service=http://localhost:8097,\
+    icqa-service=http://localhost:8098";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -107,9 +108,9 @@ async fn run() -> Result<(), BoxError> {
         .route("/api/services/{service}/{*path}", get(proxy).post(proxy))
         .with_state(state);
     if let Ok(dir) = std::env::var("STATIC_DIR") {
-        // Unknown paths get index.html so client-side routes survive a page refresh.
+        // Unknown paths get index.html (with a 200) so client-side routes survive a page refresh.
         let index = ServeFile::new(format!("{dir}/index.html"));
-        routes = routes.fallback_service(ServeDir::new(&dir).not_found_service(index));
+        routes = routes.fallback_service(ServeDir::new(&dir).fallback(index));
         tracing::info!(dir, "Serving the dashboard");
     }
 

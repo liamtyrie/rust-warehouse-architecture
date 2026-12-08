@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use common_events::picking::{ItemPicked, OrderPicked, OrderPickingStarted};
+use common_events::picking::{ItemPicked, OrderPicked, OrderPickingStarted, PickShorted};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxError, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
@@ -81,6 +81,8 @@ struct TaskRow {
     bin_id: String,
     quantity: u32,
     status: TaskStatus,
+    found: Option<u32>,
+    replacement_id: Option<String>,
     picked_at: Option<String>,
     sequence: i64,
 }
@@ -95,6 +97,8 @@ impl From<PickTask> for TaskRow {
             bin_id: t.bin_id,
             quantity: t.quantity,
             status: t.status,
+            found: t.found,
+            replacement_id: t.replacement_id,
             picked_at: t.picked_at.map(iso),
             sequence: t.sequence,
         }
@@ -109,8 +113,10 @@ struct ListRow {
     orders: Vec<ListOrder>,
     tasks_total: u32,
     tasks_picked: u32,
+    tasks_short: u32,
     units_total: u32,
     units_picked: u32,
+    units_short: u32,
     created_at: String,
     completed_at: Option<String>,
     tasks: Vec<TaskRow>,
@@ -125,8 +131,10 @@ impl ListRow {
             orders: l.orders,
             tasks_total: l.tasks_total,
             tasks_picked: l.tasks_picked,
+            tasks_short: l.tasks_short,
             units_total: l.units_total,
             units_picked: l.units_picked,
+            units_short: l.units_short,
             created_at: iso(l.created_at),
             completed_at: l.completed_at.map(iso),
             tasks: tasks.into_iter().map(TaskRow::from).collect(),
@@ -161,7 +169,7 @@ async fn list(
         ListStatus::Completed => doc! { "completed_at": -1 },
     };
     let found: Vec<PickList> = lists(&outbox)
-        .find(doc! { "status": to_bson(&status)? })
+        .find(doc! { "status": to_bson(&status).map_err(mongodb::error::Error::from)? })
         .sort(sort)
         .limit(params.limit.unwrap_or(50).clamp(1, 500))
         .await?
@@ -198,6 +206,10 @@ struct Summary {
     units_picked_last_minute: i64,
     orders_picked_last_minute: u64,
     oldest_waiting_secs: Option<i64>,
+    short_orders: u64,
+    awaiting_stock: u64,
+    shorts_last_hour: u64,
+    units_short_last_hour: i64,
 }
 
 async fn summary(State(outbox): State<Outbox>) -> ApiResult<Summary> {
@@ -221,8 +233,26 @@ async fn summary(State(outbox): State<Outbox>) -> ApiResult<Summary> {
     let units_picked_last_minute = sum(
         raw_tasks
             .aggregate([
-                doc! { "$match": { "status": "picked", "picked_at": { "$gte": seconds_ago(60) } } },
-                doc! { "$group": { "_id": null, "units": { "$sum": { "$toLong": "$quantity" } } } },
+                doc! { "$match": {
+                    "status": { "$in": ["picked", "short"] },
+                    "picked_at": { "$gte": seconds_ago(60) },
+                } },
+                doc! { "$group": { "_id": null, "units": {
+                    "$sum": { "$toLong": { "$ifNull": ["$found", "$quantity"] } }
+                } } },
+            ])
+            .await?
+            .try_next()
+            .await?,
+        "units",
+    );
+    let units_short_last_hour = sum(
+        raw_tasks
+            .aggregate([
+                doc! { "$match": { "status": "short", "picked_at": { "$gte": seconds_ago(3600) } } },
+                doc! { "$group": { "_id": null, "units": {
+                    "$sum": { "$toLong": { "$subtract": ["$quantity", "$found"] } }
+                } } },
             ])
             .await?
             .try_next()
@@ -254,6 +284,16 @@ async fn summary(State(outbox): State<Outbox>) -> ApiResult<Summary> {
         oldest_waiting_secs: oldest.map(|o| {
             (DateTime::now().timestamp_millis() - o.allocated_at.timestamp_millis()) / 1000
         }),
+        short_orders: raw_orders
+            .count_documents(doc! { "pending_replacements": { "$gt": 0 } })
+            .await?,
+        awaiting_stock: raw_orders
+            .count_documents(doc! { "pending_replacements": { "$gt": 0 }, "awaiting_stock": true })
+            .await?,
+        shorts_last_hour: raw_tasks
+            .count_documents(doc! { "status": "short", "picked_at": { "$gte": seconds_ago(3600) } })
+            .await?,
+        units_short_last_hour,
     }))
 }
 
@@ -267,6 +307,8 @@ struct RecentPick {
     sku: u64,
     bin_id: String,
     quantity: u32,
+    status: TaskStatus,
+    found: Option<u32>,
     picked_at: String,
 }
 
@@ -280,7 +322,7 @@ async fn recent(
     Query(params): Query<RecentParams>,
 ) -> ApiResult<Vec<RecentPick>> {
     let found: Vec<PickTask> = tasks(&outbox)
-        .find(doc! { "status": "picked" })
+        .find(doc! { "status": { "$in": ["picked", "short"] } })
         .sort(doc! { "picked_at": -1 })
         .limit(params.limit.unwrap_or(20).clamp(1, 200))
         .await?
@@ -298,6 +340,8 @@ async fn recent(
                 sku: t.sku,
                 bin_id: t.bin_id,
                 quantity: t.quantity,
+                status: t.status,
+                found: t.found,
                 picked_at: t.picked_at.map(iso).unwrap_or_default(),
             })
             .collect(),
@@ -381,14 +425,16 @@ async fn try_claim(
         .stream(uow.session())
         .try_collect()
         .await?;
-    // Whole orders only, so each tote leaves the cart complete.
+    // Whole orders only (everything each has left to pick), so each tote leaves the cart
+    // complete. A waiting order has nothing on another list, so what's left is pending.
     let mut chosen = Vec::new();
     let mut task_count = 0;
     for order in waiting {
-        if !chosen.is_empty() && task_count + order.tasks > MAX_TASKS {
+        let left = order.tasks.saturating_sub(order.tasks_picked);
+        if !chosen.is_empty() && task_count + left > MAX_TASKS {
             break;
         }
-        task_count += order.tasks;
+        task_count += left;
         chosen.push(order);
     }
     if chosen.is_empty() {
@@ -400,25 +446,39 @@ async fn try_claim(
     let now = Utc::now();
     let now_bson = DateTime::from_millis(now.timestamp_millis());
     let mut list_orders = Vec::with_capacity(chosen.len());
+    task_count = 0;
     for order in &chosen {
         let tote_id = short_id("TOTE");
+        let pending: Vec<PickTask> = tasks(outbox)
+            .find(doc! { "order_id": &order.order_id, "status": "pending" })
+            .session(uow.session())
+            .await?
+            .stream(uow.session())
+            .try_collect()
+            .await?;
+        let order_tasks = pending.len() as u32;
+        let order_units: u32 = pending.iter().map(|t| t.quantity).sum();
+        task_count += order_tasks;
         // Filtering on "waiting" means a concurrent claim of the same order conflicts and
         // one of the two transactions is retried.
         orders(outbox)
             .update_one(
                 doc! { "_id": &order.order_id, "status": "waiting" },
-                doc! { "$set": {
-                    "status": "picking",
-                    "pick_list_id": &pick_list_id,
-                    "tote_id": &tote_id,
-                    "picker_id": picker_id,
-                } },
+                doc! {
+                    "$set": {
+                        "status": "picking",
+                        "pick_list_id": &pick_list_id,
+                        "tote_id": &tote_id,
+                        "picker_id": picker_id,
+                    },
+                    "$push": { "totes": &tote_id },
+                },
             )
             .session(uow.session())
             .await?;
         tasks(outbox)
             .update_many(
-                doc! { "order_id": &order.order_id },
+                doc! { "order_id": &order.order_id, "status": "pending" },
                 doc! { "$set": {
                     "status": "assigned",
                     "pick_list_id": &pick_list_id,
@@ -443,9 +503,10 @@ async fn try_claim(
         list_orders.push(ListOrder {
             order_id: order.order_id.clone(),
             tote_id,
-            tasks: order.tasks,
+            tasks: order_tasks,
             tasks_picked: 0,
-            units: order.units,
+            units: order_units,
+            units_short: 0,
         });
     }
 
@@ -455,8 +516,10 @@ async fn try_claim(
         status: ListStatus::Active,
         tasks_total: task_count,
         tasks_picked: 0,
+        tasks_short: 0,
         units_total: list_orders.iter().map(|o| o.units).sum(),
         units_picked: 0,
+        units_short: 0,
         orders: list_orders,
         created_at: now_bson,
         completed_at: None,
@@ -483,12 +546,14 @@ async fn try_claim(
 #[derive(Deserialize)]
 struct PickRequest {
     task_id: String,
+    /// Units found and put in the tote. Fewer than the task asks for is a short pick.
     quantity: u32,
 }
 
 #[derive(Serialize)]
 struct PickResult {
     task: TaskRow,
+    short: bool,
     order_complete: bool,
     list_complete: bool,
 }
@@ -497,14 +562,17 @@ enum Picked {
     Done(PickResult),
     NotFound,
     AlreadyPicked,
-    WrongQuantity(u32),
+    TooMany(u32),
 }
 
-/// Confirm a pick: the task is done, `ItemPicked` is published (inventory and stow take the
-/// units out of the bin), and if it was the order's last pick, `OrderPicked` too. All in one
-/// transaction.
+/// Confirm a pick. The task is closed and the units picked published as `ItemPicked`
+/// (inventory and stow take them out of the bin). All in one transaction.
 ///
-/// - 200 with the result; 404 unknown task or list; 409 already picked; 422 wrong quantity.
+/// Fewer units than asked for is a short pick: the task closes as `short`, `PickShorted` is
+/// published (inventory reserves the missing units elsewhere and ICQA counts the bin), and the
+/// order isn't complete until the replacement has been picked too.
+///
+/// - 200 with the result; 404 unknown task or list; 409 already picked; 422 too many units.
 async fn pick(
     State(outbox): State<Outbox>,
     Path(pick_list_id): Path<String>,
@@ -525,11 +593,25 @@ async fn pick(
             format!("no task {} on pick list {pick_list_id}", request.task_id),
         ),
         Ok(Picked::AlreadyPicked) => error(StatusCode::CONFLICT, "already picked"),
-        Ok(Picked::WrongQuantity(expected)) => error(
+        Ok(Picked::TooMany(expected)) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("this pick is for {expected} unit(s); short picks aren't supported yet"),
+            format!("this pick is for {expected} unit(s); put the extra back"),
         ),
         Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// Where an order stands once one of its tasks closes.
+fn order_status_after(order: &PickOrder, list_part_done: bool) -> OrderStatus {
+    if order.tasks_picked >= order.tasks && order.pending_replacements == 0 {
+        OrderStatus::Picked
+    } else if !list_part_done {
+        OrderStatus::Picking
+    } else if order.tasks_picked < order.tasks {
+        // Replacement tasks arrived while it was on this list.
+        OrderStatus::Waiting
+    } else {
+        OrderStatus::Short
     }
 }
 
@@ -547,21 +629,33 @@ async fn try_pick(
         uow.abort().await;
         return Ok(Picked::NotFound);
     };
-    if task.status == TaskStatus::Picked {
+    if task.status != TaskStatus::Assigned {
         uow.abort().await;
         return Ok(Picked::AlreadyPicked);
     }
-    if request.quantity != task.quantity {
+    if request.quantity > task.quantity {
         uow.abort().await;
-        return Ok(Picked::WrongQuantity(task.quantity));
+        return Ok(Picked::TooMany(task.quantity));
     }
+    let found = request.quantity;
+    let missing = task.quantity - found;
+    let short = missing > 0;
 
     let now = Utc::now();
     let now_bson = DateTime::from_millis(now.timestamp_millis());
+    let status = if short {
+        TaskStatus::Short
+    } else {
+        TaskStatus::Picked
+    };
+    let mut set = doc! { "status": to_bson(&status).map_err(mongodb::error::Error::from)?, "picked_at": now_bson };
+    if short {
+        set.insert("found", i64::from(found));
+    }
     tasks(outbox)
         .update_one(
             doc! { "_id": &task.task_id, "status": "assigned" },
-            doc! { "$set": { "status": "picked", "picked_at": now_bson } },
+            doc! { "$set": set },
         )
         .session(uow.session())
         .await?;
@@ -569,7 +663,12 @@ async fn try_pick(
     let order = orders(outbox)
         .find_one_and_update(
             doc! { "_id": &task.order_id },
-            doc! { "$inc": { "tasks_picked": 1 } },
+            doc! { "$inc": {
+                "tasks_picked": 1,
+                "units_picked": i64::from(found),
+                "units_short": i64::from(missing),
+                "pending_replacements": i64::from(short),
+            } },
         )
         .return_document(ReturnDocument::After)
         .session(uow.session())
@@ -581,8 +680,11 @@ async fn try_pick(
             doc! {
                 "$inc": {
                     "tasks_picked": 1,
-                    "units_picked": i64::from(task.quantity),
+                    "tasks_short": i64::from(short),
+                    "units_picked": i64::from(found),
+                    "units_short": i64::from(missing),
                     "orders.$.tasks_picked": 1,
+                    "orders.$.units_short": i64::from(missing),
                 },
                 "$set": { "last_activity_at": now_bson },
             },
@@ -596,40 +698,75 @@ async fn try_pick(
 
     let picker_id = task.picker_id.clone().unwrap_or_default();
     let tote_id = task.tote_id.clone().unwrap_or_default();
-    let mut picked = EventEnvelope::new(ItemPicked {
-        pick_id: task.task_id.clone(),
-        pick_list_id: pick_list_id.to_string(),
-        order_id: task.order_id.clone(),
-        sku: task.sku,
-        bin_id: task.bin_id.clone(),
-        quantity: task.quantity,
-        tote_id: tote_id.clone(),
-        picker_id: picker_id.clone(),
-        picked_at: now,
-    });
-    picked.correlation_id = order.correlation_id.clone();
-    picked.causation_id = Some(order.allocated_event_id.clone());
-    uow.publish(&picked).await?;
+    // Each event in the order's flow, caused by the allocation it carries out.
+    let cause = order.allocated_event_id.clone();
+    let mut last_event = cause.clone();
+    if found > 0 {
+        let mut picked = EventEnvelope::new(ItemPicked {
+            pick_id: task.task_id.clone(),
+            pick_list_id: pick_list_id.to_string(),
+            order_id: task.order_id.clone(),
+            sku: task.sku,
+            bin_id: task.bin_id.clone(),
+            quantity: found,
+            tote_id: tote_id.clone(),
+            picker_id: picker_id.clone(),
+            picked_at: now,
+        });
+        picked.correlation_id = order.correlation_id.clone();
+        picked.causation_id = Some(cause.clone());
+        uow.publish(&picked).await?;
+        last_event = picked.event_id;
+    }
+    if short {
+        let mut shorted = EventEnvelope::new(PickShorted {
+            short_id: short_id("SH"),
+            pick_id: task.task_id.clone(),
+            pick_list_id: pick_list_id.to_string(),
+            order_id: task.order_id.clone(),
+            sku: task.sku,
+            bin_id: task.bin_id.clone(),
+            expected: task.quantity,
+            found,
+            tote_id: tote_id.clone(),
+            picker_id: picker_id.clone(),
+            reported_at: now,
+        });
+        shorted.correlation_id = order.correlation_id.clone();
+        shorted.causation_id = Some(cause.clone());
+        uow.publish(&shorted).await?;
+    }
 
-    let order_complete = order.tasks_picked >= order.tasks;
-    if order_complete {
+    let list_part_done = list
+        .orders
+        .iter()
+        .find(|o| o.order_id == task.order_id)
+        .is_some_and(|o| o.tasks_picked >= o.tasks);
+    let order_status = order_status_after(&order, list_part_done);
+    let order_complete = order_status == OrderStatus::Picked;
+    if order_status != OrderStatus::Picking {
+        let mut set =
+            doc! { "status": to_bson(&order_status).map_err(mongodb::error::Error::from)? };
+        if order_complete {
+            set.insert("picked_at", now_bson);
+        }
         orders(outbox)
-            .update_one(
-                doc! { "_id": &order.order_id },
-                doc! { "$set": { "status": "picked", "picked_at": now_bson } },
-            )
+            .update_one(doc! { "_id": &order.order_id }, doc! { "$set": set })
             .session(uow.session())
             .await?;
+    }
+    if order_complete {
         let mut done = EventEnvelope::new(OrderPicked {
             order_id: order.order_id.clone(),
             pick_list_id: pick_list_id.to_string(),
             picker_id: picker_id.clone(),
             tote_id: tote_id.clone(),
-            units: order.units,
+            units: order.units_picked,
             picked_at: now,
+            totes: order.totes.clone(),
         });
         done.correlation_id = order.correlation_id.clone();
-        done.causation_id = Some(picked.event_id.clone());
+        done.causation_id = Some(last_event);
         uow.publish(&done).await?;
     }
     let list_complete = list.tasks_picked >= list.tasks_total;
@@ -649,17 +786,21 @@ async fn try_pick(
         order_id = task.order_id,
         bin_id = task.bin_id,
         sku = task.sku,
-        quantity = task.quantity,
-        order_complete,
+        expected = task.quantity,
+        found,
+        order = ?order_status,
         list_complete,
-        "Picked"
+        "{}",
+        if short { "Short pick" } else { "Picked" }
     );
     Ok(Picked::Done(PickResult {
         task: TaskRow::from(PickTask {
-            status: TaskStatus::Picked,
+            status,
             picked_at: Some(now_bson),
+            found: short.then_some(found),
             ..task
         }),
+        short,
         order_complete,
         list_complete,
     }))
@@ -667,9 +808,10 @@ async fn try_pick(
 
 /// Statuses as the order service sees them; here so the wire names are pinned by a test.
 #[allow(dead_code)]
-const ORDER_STATUSES: [OrderStatus; 3] = [
+const ORDER_STATUSES: [OrderStatus; 4] = [
     OrderStatus::Waiting,
     OrderStatus::Picking,
+    OrderStatus::Short,
     OrderStatus::Picked,
 ];
 
@@ -696,11 +838,58 @@ mod tests {
                     .to_string()
             })
             .collect();
-        assert_eq!(names, ["waiting", "picking", "picked"]);
+        assert_eq!(names, ["waiting", "picking", "short", "picked"]);
         assert_eq!(serde_json::to_value(ListStatus::Active).unwrap(), "active");
         assert_eq!(
             serde_json::to_value(TaskStatus::Assigned).unwrap(),
             "assigned"
+        );
+        assert_eq!(serde_json::to_value(TaskStatus::Short).unwrap(), "short");
+    }
+
+    fn order(tasks: u32, closed: u32, pending_replacements: u32) -> PickOrder {
+        PickOrder {
+            order_id: "O-1".into(),
+            status: OrderStatus::Picking,
+            tasks,
+            tasks_picked: closed,
+            units: tasks,
+            units_picked: 0,
+            units_short: 0,
+            pending_replacements,
+            awaiting_stock: false,
+            totes: Vec::new(),
+            allocated_at: DateTime::now(),
+            correlation_id: String::new(),
+            allocated_event_id: String::new(),
+            pick_list_id: None,
+            tote_id: None,
+            picker_id: None,
+            picked_at: None,
+        }
+    }
+
+    #[test]
+    fn order_status_after_a_task_closes() {
+        // Everything picked, nothing short.
+        assert_eq!(
+            order_status_after(&order(3, 3, 0), true),
+            OrderStatus::Picked
+        );
+        // More of it on this list.
+        assert_eq!(
+            order_status_after(&order(3, 2, 0), false),
+            OrderStatus::Picking
+        );
+        // This list's part is done but a short hasn't been reserved again.
+        assert_eq!(
+            order_status_after(&order(3, 3, 1), true),
+            OrderStatus::Short
+        );
+        // A replacement arrived while it was on the list: back in the queue.
+        assert_eq!(
+            order_status_after(&order(4, 3, 0), true),
+            OrderStatus::Waiting
         );
     }
 }

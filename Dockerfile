@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked \
         -p catalog-service -p inbound-relay -p stow-service -p inventory-service \
         -p problem-solve-service -p order-service -p pick-service -p icqa-service \
-        -p pack-service -p ship-service \
+        -p pack-service -p ship-service -p delivery-service \
         -p warehouse-api -p warehouse-sim -p warehouse-ops \
     && mkdir /out \
     && cp target/release/catalog-service target/release/inbound-relay \
@@ -34,6 +34,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
           target/release/problem-solve-service target/release/order-service \
           target/release/pick-service target/release/icqa-service \
           target/release/pack-service target/release/ship-service \
+          target/release/delivery-service \
           target/release/warehouse-api target/release/warehouse-sim \
           target/release/warehouse-ops /out/
 
@@ -47,9 +48,11 @@ COPY --from=ui /ui/dist/ /usr/share/warehouse/dashboard/
 # Defaults baked in; Kubernetes mounts its own versions over these from ConfigMaps.
 COPY config/warehouse.toml /etc/warehouse/warehouse.toml
 COPY config/warehouse-sim.toml /etc/warehouse/warehouse-sim.toml
+COPY config/delivery.toml /etc/warehouse/delivery.toml
 COPY seed/ /etc/warehouse/seed/
 ENV WAREHOUSE_CONFIG=/etc/warehouse/warehouse.toml \
     SIM_CONFIG=/etc/warehouse/warehouse-sim.toml \
+    DELIVERY_CONFIG=/etc/warehouse/delivery.toml \
     CATALOG_CSV=/etc/warehouse/seed/products.csv \
     INBOUND_CSV=/etc/warehouse/seed/inbound-stock.csv \
     LOG_FORMAT=json

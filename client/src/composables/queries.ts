@@ -1,8 +1,19 @@
 import type { MaybeRefOrGetter } from 'vue'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, toValue } from 'vue'
-import { getFromService, getJson, postToService } from '@/api/client'
+import { ApiError, getFromService, getJson, postToService } from '@/api/client'
 import type {
+  CompleteStop,
+  DepotSummary,
+  Linehaul,
+  LinehaulStatus,
+  Parcel,
+  ParcelStatus,
+  PlanResult,
+  RouteRow,
+  RouteStatus,
+  Tracking,
+  VanFleet,
   CaseStatus,
   CountStatus,
   DockSummary,
@@ -526,4 +537,106 @@ export function useDepartTrailer() {
       client.invalidateQueries({ queryKey: ['orders'] })
     },
   })
+}
+
+const DELIVERY = 'delivery-service'
+
+export function useDepotSummary() {
+  return useQuery({
+    queryKey: ['delivery', 'summary'],
+    queryFn: () => getFromService<DepotSummary>(DELIVERY, 'depot/summary'),
+  })
+}
+
+/** The 8 vans with their areas, parcels waiting and active (or latest) route. */
+export function useVans() {
+  return useQuery({
+    queryKey: ['delivery', 'vans'],
+    queryFn: () => getFromService<VanFleet>(DELIVERY, 'vans'),
+  })
+}
+
+/** Newest first. */
+export function useRoutes(status?: RouteStatus, limit = 20) {
+  return useQuery({
+    queryKey: ['delivery', 'routes', status ?? 'all', limit],
+    queryFn: () => getFromService<RouteRow[]>(DELIVERY, 'routes', { status, limit }),
+  })
+}
+
+export function useDeliveryRoute(id: MaybeRefOrGetter<string | null>) {
+  return useQuery({
+    queryKey: computed(() => ['delivery', 'route', toValue(id)]),
+    queryFn: () => getFromService<RouteRow>(DELIVERY, `routes/${encodeURIComponent(toValue(id) ?? '')}`),
+    enabled: computed(() => toValue(id) != null),
+  })
+}
+
+export function useLinehaul(status: LinehaulStatus, limit = 20) {
+  return useQuery({
+    queryKey: ['delivery', 'linehaul', status, limit],
+    queryFn: () => getFromService<Linehaul[]>(DELIVERY, 'linehaul', { status, limit }),
+  })
+}
+
+/** Parcels by status, or (held) the ones at the hub that didn't make a route. */
+export function useParcels(filter: { status?: ParcelStatus; held?: boolean }, limit = 50) {
+  return useQuery({
+    queryKey: ['delivery', 'parcels', filter.status ?? 'all', filter.held ?? false, limit],
+    queryFn: () =>
+      getFromService<Parcel[]>(DELIVERY, 'parcels', {
+        status: filter.status,
+        held: filter.held ? 'true' : undefined,
+        limit,
+      }),
+  })
+}
+
+/** Where's my delivery? By tracking number, order id or package id. 404 → null (nothing found). */
+export function useTracking(q: MaybeRefOrGetter<string>) {
+  return useQuery({
+    queryKey: computed(() => ['delivery', 'tracking', toValue(q)]),
+    queryFn: async () => {
+      try {
+        return await getFromService<Tracking>(DELIVERY, `tracking/${encodeURIComponent(toValue(q))}`)
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null
+        throw error
+      }
+    },
+    enabled: computed(() => toValue(q) !== ''),
+  })
+}
+
+function useDeliveryMutation<V, R>(fn: (vars: V) => Promise<R>) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSettled: () => client.invalidateQueries({ queryKey: ['delivery'] }),
+  })
+}
+
+/** Mark a linehaul trailer arrived at the hub. */
+export function useArriveLinehaul() {
+  return useDeliveryMutation((trailerId: string) =>
+    postToService<Linehaul>(DELIVERY, `linehaul/${encodeURIComponent(trailerId)}/arrive`, {}),
+  )
+}
+
+/** Plan a route for every idle van from the parcels at the hub. */
+export function usePlanRoutes() {
+  return useDeliveryMutation(() => postToService<PlanResult>(DELIVERY, 'routes/plan', {}))
+}
+
+export function useStartRoute() {
+  return useDeliveryMutation(({ routeId, crew }: { routeId: string; crew: string }) =>
+    postToService<RouteRow>(DELIVERY, `routes/${encodeURIComponent(routeId)}/start`, { crew }),
+  )
+}
+
+/** Report the next pending stop delivered or failed. */
+export function useCompleteStop() {
+  return useDeliveryMutation(({ routeId, seq, ...body }: { routeId: string; seq: number } & CompleteStop) =>
+    postToService<RouteRow>(DELIVERY, `routes/${encodeURIComponent(routeId)}/stops/${seq}/complete`, body),
+  )
 }

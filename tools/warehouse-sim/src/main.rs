@@ -1,6 +1,8 @@
 //! Runs the whole building in (scaled) real time, from one config file: trucks arriving through
 //! the day, unloaders, receivers, stowers, customers ordering, pickers, ICQA counters and
-//! packers, each working their shift and taking realistic time over each task. Everything goes
+//! packers, each working their shift and taking realistic time over each task. Large items
+//! then go by linehaul to the two-person partner's hub, where routes are planned each morning
+//! and eight van crews deliver them. Everything goes
 //! through the services' HTTP APIs, exactly as the dashboard's stations do, so a person at a
 //! station works alongside the simulated staff.
 //!
@@ -8,6 +10,7 @@
 //! See the config file for the settings and their environment overrides.
 
 mod config;
+mod delivery;
 mod inbound;
 mod outbound;
 mod sim;
@@ -42,6 +45,10 @@ async fn run() -> Result<(), common_runtime::BoxError> {
     let config = SimConfig::load(&path)?;
     let skus = inbound::load_manifest(&config.inbound.manifest)?;
     let popularity = Popularity::load(&config.orders.catalog)?;
+    let areas = match &config.delivery {
+        Some(d) => Some(Arc::new(delivery::Areas::load(&d.config)?)),
+        None => None,
+    };
 
     let stop = common_runtime::shutdown_token();
     let start = config::time_of_day(&config.clock.start)?;
@@ -59,6 +66,7 @@ async fn run() -> Result<(), common_runtime::BoxError> {
         starts = ctx.clock.label(),
         hours = ctx.config.clock.hours,
         products_inbound = skus.len(),
+        vans = areas.as_ref().map_or(0, |a| a.vans.len()),
         "Opening the building"
     );
 
@@ -73,7 +81,14 @@ async fn run() -> Result<(), common_runtime::BoxError> {
         });
     }
     tasks.spawn(inbound::trucks(ctx.clone(), skus, popularity.large_items()));
-    tasks.spawn(outbound::customers(ctx.clone(), popularity));
+    tasks.spawn(outbound::customers(ctx.clone(), popularity, areas.clone()));
+    if let Some(areas) = &areas {
+        tasks.spawn(delivery::linehaul_driver(ctx.clone()));
+        tasks.spawn(delivery::planner(ctx.clone()));
+        for van in &areas.vans {
+            tasks.spawn(delivery::van_crew(ctx.clone(), van.clone()));
+        }
+    }
     for role in Role::ALL {
         for n in 1..=role.headcount(&most) {
             let ctx = ctx.clone();

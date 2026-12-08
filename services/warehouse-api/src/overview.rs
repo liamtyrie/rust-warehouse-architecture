@@ -81,6 +81,11 @@ const FLOW: &[(&str, &str, &[&str])] = &[
         "ship-service",
         &["order-service.shipping"],
     ),
+    (
+        topics::TRAILER_DEPARTED,
+        "ship-service",
+        &["delivery-service"],
+    ),
 ];
 
 /// Group whose position in a dead-letter topic marks what's been handled (`warehouse-ops`).

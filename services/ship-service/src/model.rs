@@ -1,4 +1,4 @@
-use common_events::orders::{DeliveryService, LineServices};
+use common_events::orders::{Address, DeliveryService, LineServices};
 use common_events::packing::Carrier;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,12 @@ pub struct LoadedPackage {
     pub tracking_number: String,
     pub carton: String,
     pub weight_g: i64,
+    #[serde(default)]
+    pub length_mm: u32,
+    #[serde(default)]
+    pub width_mm: u32,
+    #[serde(default)]
+    pub height_mm: u32,
     pub trailer_id: String,
     pub status: PackageStatus,
     pub loaded_at: DateTime,
@@ -75,13 +81,16 @@ pub struct LoadedPackage {
     pub services: Vec<DeliveryService>,
 }
 
-/// The delivery services an order's customer chose, kept from `OrderPlaced` (only for orders
-/// that chose any). `_id` is the order id.
+/// What the carrier needs to know about an order, kept from `OrderPlaced`: the delivery
+/// services its customer chose, and where it's going. `_id` is the order id.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderServices {
     #[serde(rename = "_id")]
     pub order_id: String,
+    #[serde(default)]
     pub lines: Vec<LineServices>,
+    #[serde(default)]
+    pub address: Option<Address>,
 }
 
 impl OrderServices {

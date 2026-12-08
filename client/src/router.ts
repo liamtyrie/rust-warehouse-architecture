@@ -18,6 +18,8 @@ export const pages = [
   { path: '/packing', name: 'packing', title: 'Packing', component: () => import('@/pages/PackingPage.vue') },
   { path: '/packing/station', name: 'packing-station', title: 'Pack station', component: () => import('@/pages/PackStationPage.vue') },
   { path: '/shipping', name: 'shipping', title: 'Shipping', component: () => import('@/pages/ShippingPage.vue') },
+  { path: '/delivery', name: 'delivery', title: 'Delivery', component: () => import('@/pages/DeliveryPage.vue') },
+  { path: '/delivery/track', name: 'delivery-track', title: 'Track delivery', component: () => import('@/pages/TrackPage.vue') },
   { path: '/catalog', name: 'catalog', title: 'Catalog', component: () => import('@/pages/CatalogPage.vue') },
   { path: '/kafka', name: 'kafka', title: 'Kafka', component: () => import('@/pages/KafkaPage.vue') },
 ] as const

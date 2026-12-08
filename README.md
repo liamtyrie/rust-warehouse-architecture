@@ -53,13 +53,15 @@ services/                  long-running processes
   pick-service/            allocated orders → pick lists in walking order → ItemPicked, OrderPicked, PickShorted
   icqa-service/            short picks → blind bin counts → BinCounted (inventory corrects its books)
   pack-service/            picked totes → cartons chosen from product sizes → labels → OrderPacked
-  ship-service/            packages onto carriers' trailers at the dock doors → departures → OrderShipped
+  ship-service/            packages onto carriers' trailers at the dock doors → departures → OrderShipped, TrailerDeparted
+  delivery-service/        the two-person partner's hub: linehaul in, van routes by area, crews' stops, tracking
   warehouse-api/           read-only backend for the dashboard; also serves it
 tools/
   warehouse-sim/           the whole building in scaled real time: trucks, staff on shifts, customers
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
 config/warehouse.toml      the site layout (one file per warehouse)
 config/warehouse-sim.toml  the simulation: clock speed, truck and order curves, shifts, task durations
+config/delivery.toml       large-item delivery: the hub, van capacity, and the areas' postcode districts
 seed/                      products.csv (catalog feed), inbound-stock.csv (delivery manifest)
 deploy/compose/            local MongoDB replica set, Kafka, Schema Registry, Kafka UI, Zipkin
 deploy/kind/               local Kubernetes: kind cluster, Kafka (Strimzi), MongoDB (operator), KEDA, up.sh
@@ -77,7 +79,7 @@ docs/                      diagrams
 | `inventory.stock-level-changed` | inventory | (none yet) |
 | `problem-solve.reported` | inbound-relay (receive), stow | problem solve |
 | `problem-solve.resolved` | problem solve | stow (restows) |
-| `orders.order-placed` | orders | inventory (allocation), shipping (delivery services) |
+| `orders.order-placed` | orders | inventory (allocation), shipping (delivery services and address) |
 | `inventory.order-allocations` | inventory | orders, picking |
 | `picking.item-picked` | picking | inventory (stock out, reservation released), stow (bin space freed) |
 | `picking.order-progress` | picking | orders, packing (picked orders join the pack queue) |
@@ -86,8 +88,9 @@ docs/                      diagrams
 | `inventory.stock-adjustments` | inventory | stow (bin space corrected), ICQA (record the variance) |
 | `packing.order-packed` | packing | shipping (load trailers), orders |
 | `shipping.order-shipped` | shipping | orders |
+| `shipping.trailer-departed` | shipping | delivery (two-person trailers' manifests) |
 
-Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`, `warehouse_orders`, `warehouse_picking`, `warehouse_icqa`, `warehouse_packing`, `warehouse_shipping`).
+Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`, `warehouse_orders`, `warehouse_picking`, `warehouse_icqa`, `warehouse_packing`, `warehouse_shipping`, `warehouse_delivery`).
 
 Services never call each other. When one needs another's data, it keeps its own copy built from events. For example, stow keeps a copy of the product catalog. Product events carry the full product and a version number, so the copy stays correct even when events are replayed or arrive out of order.
 
@@ -197,7 +200,45 @@ an order is shipped ⇔ all its packages have left
 
 An order's lifecycle is now placed → (backordered) → allocated → picking → picked → packed → shipped.
 
-Returns, and delivery tracking after the trailer leaves, aren't modelled yet.
+What happens to large items after their trailer leaves is under [Large-item delivery](#large-item-delivery). Returns aren't modelled yet.
+
+### Large-item delivery
+
+Amazon Logistics packages leave the model at the dock. Large items go one step further, the way they do with a partner like SBL. Amazon sends the partner's hub the day's large appliances, the hub sorts them into vans by area, and Amazon plans the route each van follows, so customers can see where they are in the queue.
+
+- **Addresses.** Orders take an optional delivery address: `"address": {"name", "line1", "town", "postcode"}`. order-service tidies it and checks that the postcode looks like a UK one (`400` if not). `OrderPlaced` carries it, and ship-service keeps it with the order's delivery services.
+- **The manifest.** When a trailer leaves, ship-service publishes `TrailerDeparted` (topic `shipping.trailer-departed`) in the same transaction as the departure. It lists every package on board with its tracking number, carton, size, weight, services and address: the carrier's paperwork. `delivery-service` books in the two-person trailers and ignores Amazon Logistics ones. Each parcel goes in as **in transit** to the hub.
+- **Linehaul.** `POST /api/linehaul/{trailer}/arrive` marks the trailer unloaded at the hub. A parcel whose postcode district is in one of the areas is now **at the hub**. One with no address, or a postcode outside the areas, goes to **exception** for a person to sort out.
+- **Areas and vans.** [`config/delivery.toml`](config/delivery.toml) gives the hub (Teesside), the vans' capacity, and eight North East areas, one van each, as lists of real postcode districts:
+
+  | Van | Area | Districts |
+  |---|---|---|
+  | VAN-01 | Middlesbrough | TS1–TS5, TS7, TS8 |
+  | VAN-02 | Stockton, Thornaby & Billingham | TS17–TS21, TS23 |
+  | VAN-03 | Hartlepool & Peterlee | TS24–TS26, SR8 |
+  | VAN-04 | Redcar & Cleveland, and Whitby | TS6, TS10–TS12, TS14, YO21 |
+  | VAN-05 | Darlington, Yarm & North Yorkshire | DL1, DL3, DL6, DL7, TS9, TS15 |
+  | VAN-06 | Durham & Bishop Auckland | DH1, DH2, DH6, DL5, DL14, DL16 |
+  | VAN-07 | Sunderland | SR1–SR5 |
+  | VAN-08 | Newcastle & Gateshead | NE1, NE3, NE4, NE6, NE8, NE9 |
+
+- **Planning.** `POST /api/routes/plan` plans a route for every van that doesn't already have one. The planner is a pure function, unit-tested in [`planner.rs`](services/delivery-service/src/planner.rs):
+  1. Each parcel's postcode district gives its area, and so its van.
+  2. Parcels for the same address (postcode and first line) are **one stop**, even across orders.
+  3. The van takes its area's stops **oldest first while they fit**: by volume (20 m³ Luton box, 80% usable), weight (1,200 kg) and stops (20 a day). The rest are **held** for the next run, with the reason on the parcel (van full, van already out, too big for a van).
+  4. The stops are put in order: nearest neighbour from the hub, then **2-opt**, which reverses any stretch of the round trip that makes it shorter, so a route never crosses itself. A stop's position is its district's centre plus a fixed offset derived from the full postcode, so the same address always plots in the same place.
+  5. Each stop gets its road distance from the last one (straight line × 1.3), its driving time (45 km/h), and its time at the door: 10 minutes, plus 30 to install and 10 to disconnect and load the old appliance, when ordered.
+- **Routes.** A route is **planned**, then **out** (`POST /api/routes/{id}/start {"crew"}`), then **complete**. A unique index lets each van have only one active route. The crew reports each stop in order: `POST /api/routes/{id}/stops/{seq}/complete` with `{"outcome": "delivered", "installed": true, "recycled": true}` or `{"outcome": "failed", "reason": "no one home"}`. Only the next pending stop can be completed (`409` otherwise), and installed or recycled must have been ordered at that stop (`422`). A failed parcel goes back to the hub for the next plan, keeping its place in the queue ahead of newer arrivals. After three failed attempts (`timing.max_attempts`) it goes to exception, to be returned.
+- **Tracking.** `GET /api/tracking/{tracking number or order id}` gives each parcel's status, its van, and its stop: "stop 23 of 31; the crew is on stop 19, 4 stops away, about 70 minutes". It also has the full scan history (left the building, arrived at the hub, on VAN-01's route as stop 3 of 12, out for delivery, delivered and installed). It shows the town and postcode only, never the full address. Minutes are worked out at the plan's pace, so they stay right whatever speed the simulation runs at.
+
+Each action (arrival, planning, start, a stop) is one MongoDB transaction, so a parcel's status always matches the route it's on: planning only claims parcels still at the hub. Other reads: `GET /api/depot/summary`, `/api/vans` (each van, its area, parcels waiting, and its route), `/api/routes`, `/api/routes/{id}`, `/api/linehaul`, and `/api/parcels?status=&van=&held=true&q=`.
+
+```
+parcels booked in for a trailer = packages on its manifest
+a parcel planned or out for delivery = on that route's stop, and nowhere else
+stops are completed in order; a van has at most one active route
+installed / recycled only where the customer ordered it
+```
 
 ### Kafka topics
 
@@ -212,6 +253,7 @@ Topics are declared in [`crates/common-events/src/topics.rs`](crates/common-even
 | `picking.item-picked`, `picking.order-progress` | 6 | 7 days |
 | `picking.pick-exceptions`, `icqa.bin-counts`, `inventory.stock-adjustments` | 3 | 7 days |
 | `packing.order-packed`, `shipping.order-shipped` | 6 | 7 days |
+| `shipping.trailer-departed` | 3 | 7 days |
 | `<topic>.dlq` | 1 | 30 days |
 
 With 6 partitions, up to 6 instances of a service can share the work, and 1, 2, 3 or 6 instances split it evenly. Partitions are never added automatically, because adding them changes which partition each key maps to and breaks per-key ordering. Each service uses a single Kafka producer, shared by its outbox relay and its consumers' dead-lettering.
@@ -242,6 +284,7 @@ cargo run -p pick-service -- setup
 cargo run -p icqa-service -- setup
 cargo run -p pack-service -- setup
 cargo run -p ship-service -- setup
+cargo run -p delivery-service -- setup
 cargo run -p catalog-service -- import    # load seed/products.csv (or --csv <file>)
 
 # Each in its own terminal (`run` is the default subcommand)
@@ -255,6 +298,7 @@ cargo run -p pick-service
 cargo run -p icqa-service
 cargo run -p pack-service
 TRAILER_CAPACITY=25 TRAILER_DEPARTURE_SECS=60 cargo run -p ship-service   # small, frequent trailers
+cargo run -p delivery-service                                              # reads config/delivery.toml (DELIVERY_CONFIG)
 
 # Then open the building: trucks, staff on shifts and customers, in scaled real time
 # (see "The simulation" below). SIM_SPEED=60 runs a day in 24 minutes.
@@ -273,10 +317,17 @@ cargo run -p common-kafka --example print_topic -- stow.item-stowed
 - **The day's rhythm.** Trucks arrive at an average rate for each hour of the day (`inbound.trucks_per_hour`, daytime only), each carrying 15 to 35 cases of a few products from the manifest. Customers order at a rate for each hour (`orders.per_hour`), quiet overnight and peaking in the evening, with a few best sellers and a long tail. Both are random (Poisson) arrivals, so they bunch up and thin out the way real ones do.
 - **Staff on shifts.** `[[shifts]]` say how many unloaders, receivers, stowers, pickers, counters and packers work each shift (Days, Lates and Nights by default). When a shift ends, its extra workers finish the task in hand and go home, so queues build and drain as staffing changes.
 - **Things go wrong.** `work.damage_rate` of units are damaged when a case is opened, and `work.short_pick_rate` of picks come up short and send a counter to the bin.
+- **Large-item delivery** (`[delivery]`):
+  - Customers get addresses in the delivery areas, weighted by each district's share in `config/delivery.toml`.
+  - A linehaul driver takes each two-person trailer to the hub (`linehaul_hours`, 2.5 by default) and unloads it.
+  - The hub plans the routes at `plan_at` (06:30).
+  - Each van's crew works `crew_start` to `crew_end` (07:00 to 17:00): load the van, drive each leg at the planned pace, and spend each stop's planned time at the door. A crew finishes the route it's on even if that runs late.
+  - `failed_rate` (5%) of stops find nobody in.
+  - Leave the section out to skip all of this. Orders then carry no address.
 
-The simulated staff use the same HTTP APIs as the dashboard's stations, so you can work at a station alongside them. Every simulated hour it logs running totals (trucks, cases, units stowed, orders, picks, packages). Environment variables override the file: `SIM_SPEED`, `SIM_HOURS`, `CATALOG_CSV`, `INBOUND_CSV`, and each service's base URL (`INBOUND_API`, `STOW_API`, `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`). A file path given as the first argument, or `SIM_CONFIG`, chooses another config.
+The simulated staff use the same HTTP APIs as the dashboard's stations, so you can work at a station alongside them. Every simulated hour it logs running totals (trucks, cases, units stowed, orders, picks, packages). Environment variables override the file: `SIM_SPEED`, `SIM_HOURS`, `CATALOG_CSV`, `INBOUND_CSV`, `DELIVERY_CONFIG`, and each service's base URL (`INBOUND_API`, `STOW_API`, `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`, `DELIVERY_API`). A file path given as the first argument, or `SIM_CONFIG`, chooses another config.
 
-Shipping needs no simulated staff: ship-service loads trailers and sends them off by itself.
+Shipping needs no simulated staff: ship-service loads trailers and sends them off by itself. Its departure timer runs in real time, so at high simulation speeds a trailer waits many simulated hours unless it fills. Lower `TRAILER_DEPARTURE_SECS` (or dispatch from the Shipping page) to keep large items moving.
 
 ### Dashboard
 
@@ -485,6 +536,7 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
   | icqa-service | 8098 |
   | pack-service | 8099 |
   | ship-service | 8100 |
+  | delivery-service | 8101 |
 
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
 - **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.

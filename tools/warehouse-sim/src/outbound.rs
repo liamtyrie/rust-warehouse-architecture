@@ -1,12 +1,14 @@
 //! Outbound: customers ordering, pickers, ICQA counters and packers.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use rand::RngExt;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::delivery::Areas;
 use crate::inbound::until_next;
 use crate::sim::{between, setback, vary, Ctx, Reply, Role, Stats};
 
@@ -83,7 +85,7 @@ impl Popularity {
 }
 
 /// Customers checking out on the website, following the day's order curve.
-pub async fn customers(ctx: Ctx, popularity: Popularity) {
+pub async fn customers(ctx: Ctx, popularity: Popularity, areas: Option<Arc<Areas>>) {
     let orders = &ctx.config.orders;
     let url = format!("{}/api/orders", ctx.config.apis.order);
     while until_next(&ctx, &orders.per_hour).await {
@@ -106,11 +108,15 @@ pub async fn customers(ctx: Ctx, popularity: Popularity) {
                     json!({ "sku": sku, "quantity": 1, "services": services })
                 })
                 .collect();
-            json!({
+            let mut body = json!({
                 "order_id": uuid::Uuid::new_v4().to_string(),
                 "customer_id": format!("C{:06}", rng.random_range(0..100_000)),
                 "lines": lines,
-            })
+            });
+            if let Some(areas) = &areas {
+                body["address"] = areas.address(&mut rng);
+            }
+            body
         };
         // Placed in the background so a slow checkout doesn't hold up the next customer. The
         // order id is fixed, so a retry can't place it twice.

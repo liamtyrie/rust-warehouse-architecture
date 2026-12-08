@@ -14,6 +14,8 @@ import {
   Package,
   PackageCheck,
   PackageOpen,
+  PackageSearch,
+  Route,
   ScanBarcode,
   ScanLine,
   ScanText,
@@ -65,6 +67,8 @@ const icons = {
   packing: Package,
   'packing-station': PackageCheck,
   shipping: Truck,
+  delivery: Route,
+  'delivery-track': PackageSearch,
   catalog: ClipboardList,
   kafka: Network,
 } as const

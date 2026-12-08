@@ -118,6 +118,30 @@ export function useProblemCases(status: 'open' | 'resolved', limit = 50) {
   })
 }
 
+/** Open cases for one SKU, oldest first: what a scan station shows after a scan. */
+export function useOpenCasesForSku(sku: MaybeRefOrGetter<number | null>) {
+  return useQuery({
+    queryKey: computed(() => ['problem-solve', 'cases', 'sku', toValue(sku)]),
+    queryFn: () =>
+      getFromService<ProblemCase[]>(PROBLEM_SOLVE, 'cases', { status: 'open', sku: toValue(sku) ?? undefined, limit: 50 }),
+    enabled: computed(() => toValue(sku) != null),
+  })
+}
+
+/** One product by exact SKU (null if the catalog doesn't know it). */
+export function useProduct(sku: MaybeRefOrGetter<number | null>) {
+  return useQuery({
+    queryKey: computed(() => ['catalog', 'product', toValue(sku)]),
+    queryFn: async () => {
+      const page = await getFromService<ProductPage>('catalog-service', 'products', { q: toValue(sku) ?? undefined, limit: 20 })
+      return page.items.find((p) => p.sku === toValue(sku)) ?? null
+    },
+    enabled: computed(() => toValue(sku) != null),
+    staleTime: 60_000,
+    refetchInterval: false,
+  })
+}
+
 export function useResolveCase() {
   const client = useQueryClient()
   return useMutation({

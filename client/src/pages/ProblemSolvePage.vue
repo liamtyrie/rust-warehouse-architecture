@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ChevronDown } from '@lucide/vue'
+import { ChevronDown, ScanBarcode } from '@lucide/vue'
+import { RouterLink } from 'vue-router'
 import { useIntervalFn } from '@vueuse/core'
 import { computed, ref } from 'vue'
 import type { ProblemCase, Resolution } from '@/api/types'
@@ -60,7 +61,11 @@ function choose(problem: ProblemCase, resolution: Resolution) {
   <PageHeader
     title="Problem Solve"
     description="Stock that couldn't go straight to a bin: damaged at the dock, or nowhere suitable to put it."
-  />
+  >
+    <Button as-child>
+      <RouterLink to="/problem-solve/scan"><ScanBarcode /> Scan station</RouterLink>
+    </Button>
+  </PageHeader>
 
   <ErrorBanner v-if="summary.error.value" :error="summary.error.value" title="Problem Solve unavailable" />
 

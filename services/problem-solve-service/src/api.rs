@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use common_events::problem_solve::{ProblemReason, ProblemResolved, ProblemSource, Resolution};
 use common_events::EventEnvelope;
-use common_outbox::{Outbox, OutboxStats};
+use common_outbox::{Outbox, OutboxError, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
 use futures_util::TryStreamExt;
 use mongodb::bson::{doc, to_bson, DateTime, Document};
@@ -71,6 +71,7 @@ struct CaseRow {
     resolution: Option<Resolution>,
     notes: Option<String>,
     resolved_at: Option<String>,
+    split_from: Option<String>,
 }
 
 impl From<Case> for CaseRow {
@@ -88,6 +89,7 @@ impl From<Case> for CaseRow {
             resolution: c.resolution,
             notes: c.notes,
             resolved_at: c.resolved_at.map(iso),
+            split_from: c.split_from,
         }
     }
 }
@@ -95,6 +97,8 @@ impl From<Case> for CaseRow {
 #[derive(Deserialize)]
 struct ListParams {
     status: Option<CaseStatus>,
+    /// Only cases for this SKU (what a scan station asks for).
+    sku: Option<u64>,
     limit: Option<i64>,
 }
 
@@ -108,8 +112,12 @@ async fn list(
         CaseStatus::Open => doc! { "reported_at": 1 },
         CaseStatus::Resolved => doc! { "resolved_at": -1 },
     };
+    let mut filter = doc! { "status": to_bson(&status)? };
+    if let Some(sku) = params.sku {
+        filter.insert("sku", sku as i64);
+    }
     let found: Vec<Case> = cases(&outbox)
-        .find(doc! { "status": to_bson(&status)? })
+        .find(filter)
         .sort(sort)
         .limit(params.limit.unwrap_or(50).clamp(1, 500))
         .await?
@@ -188,58 +196,137 @@ async fn summary(State(outbox): State<Outbox>) -> ApiResult<Summary> {
 struct ResolveRequest {
     resolution: Resolution,
     notes: Option<String>,
+    /// How many of the case's units this decision covers; all of them if omitted. Resolving
+    /// fewer splits them off into a resolved case of their own and leaves the rest open.
+    quantity: Option<u32>,
 }
 
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
-/// Close an open case and publish `ProblemResolved`, in one transaction. A case can only be
-/// resolved once: if two people act on the same case, the second gets 409.
+enum Resolved {
+    /// The case (or the part split off from it) as resolved.
+    Done(Case),
+    /// Not open: already resolved, or never existed.
+    NotOpen,
+    /// More units than the case has open.
+    TooMany(u32),
+}
+
+/// Close an open case (or part of one) and publish `ProblemResolved`, in one transaction.
+///
+/// - 200 with the resolved case.
+/// - 400 if `quantity` is 0 or more than the case has open.
+/// - 404 for an unknown case, 409 if it's already resolved.
 async fn resolve(
     State(outbox): State<Outbox>,
     Path(problem_id): Path<String>,
     Json(request): Json<ResolveRequest>,
 ) -> Response {
-    match try_resolve(&outbox, &problem_id, request).await {
-        Ok(Some(case)) => Json(CaseRow::from(case)).into_response(),
-        Ok(None) => match cases(&outbox).find_one(doc! { "_id": &problem_id }).await {
+    if request.quantity == Some(0) {
+        return error(StatusCode::BAD_REQUEST, "quantity must be at least 1");
+    }
+    // Two people acting on the same case at once write the same document, so one transaction
+    // fails with a write conflict. Retrying it re-reads the case and decides again.
+    let mut attempt = 0;
+    let outcome = loop {
+        attempt += 1;
+        match try_resolve(&outbox, &problem_id, &request).await {
+            Err(e) if e.is_transient() && attempt < 5 => continue,
+            other => break other,
+        }
+    };
+    match outcome {
+        Ok(Resolved::Done(case)) => Json(CaseRow::from(case)).into_response(),
+        Ok(Resolved::TooMany(open)) => error(
+            StatusCode::BAD_REQUEST,
+            format!("the case has only {open} unit(s) open"),
+        ),
+        Ok(Resolved::NotOpen) => match cases(&outbox).find_one(doc! { "_id": &problem_id }).await {
             Ok(Some(_)) => error(StatusCode::CONFLICT, "case is already resolved"),
             Ok(None) => error(StatusCode::NOT_FOUND, format!("no case {problem_id}")),
             Err(e) => ApiError::from(e).into_response(),
         },
-        Err(e) => e.into_response(),
+        Err(e) => ApiError::from(e).into_response(),
     }
 }
 
 async fn try_resolve(
     outbox: &Outbox,
     problem_id: &str,
-    request: ResolveRequest,
-) -> Result<Option<Case>, ApiError> {
+    request: &ResolveRequest,
+) -> Result<Resolved, OutboxError> {
     let notes = request
         .notes
+        .as_ref()
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
     let resolved_at = chrono::Utc::now();
+    let resolved_at_bson = DateTime::from_millis(resolved_at.timestamp_millis());
+    let resolution = to_bson(&request.resolution).map_err(mongodb::error::Error::from)?;
 
     let mut uow = outbox.begin().await?;
-    let case = cases(outbox)
-        .find_one_and_update(
-            doc! { "_id": problem_id, "status": "open" },
-            doc! { "$set": {
-                "status": "resolved",
-                "resolution": to_bson(&request.resolution)?,
-                "notes": notes.clone(),
-                "resolved_at": DateTime::from_millis(resolved_at.timestamp_millis()),
-            } },
-        )
-        .return_document(mongodb::options::ReturnDocument::After)
+    let Some(open) = cases(outbox)
+        .find_one(doc! { "_id": problem_id, "status": "open" })
         .session(uow.session())
-        .await?;
-    let Some(case) = case else {
+        .await?
+    else {
         uow.abort().await;
-        return Ok(None);
+        return Ok(Resolved::NotOpen);
+    };
+    let quantity = request.quantity.unwrap_or(open.quantity);
+    if quantity > open.quantity {
+        uow.abort().await;
+        return Ok(Resolved::TooMany(open.quantity));
+    }
+
+    // The filters include the quantity just read, so a concurrent change can't slip between
+    // the read and the write: it shows up as a write conflict and the whole thing is retried.
+    let unchanged = doc! { "_id": problem_id, "status": "open", "quantity": open.quantity as i64 };
+    let case = if quantity == open.quantity {
+        cases(outbox)
+            .update_one(
+                unchanged,
+                doc! { "$set": {
+                    "status": "resolved",
+                    "resolution": resolution,
+                    "notes": notes.clone(),
+                    "resolved_at": resolved_at_bson,
+                } },
+            )
+            .session(uow.session())
+            .await?;
+        Case {
+            status: CaseStatus::Resolved,
+            resolution: Some(request.resolution),
+            notes: notes.clone(),
+            resolved_at: Some(resolved_at_bson),
+            ..open
+        }
+    } else {
+        cases(outbox)
+            .update_one(
+                unchanged,
+                doc! { "$inc": { "quantity": -i64::from(quantity) } },
+            )
+            .session(uow.session())
+            .await?;
+        let split = Case {
+            problem_id: uuid::Uuid::new_v4().to_string(),
+            status: CaseStatus::Resolved,
+            quantity,
+            resolution: Some(request.resolution),
+            notes: notes.clone(),
+            resolved_at: Some(resolved_at_bson),
+            split_from: Some(open.problem_id.clone()),
+            ..open
+        };
+        cases(outbox)
+            .insert_one(&split)
+            .session(uow.session())
+            .await?;
+        split
     };
 
     let mut event = EventEnvelope::new(ProblemResolved {
@@ -247,7 +334,7 @@ async fn try_resolve(
         resolution: request.resolution,
         receipt_id: case.receipt_id.clone(),
         sku: case.sku,
-        quantity: case.quantity,
+        quantity,
         notes,
         resolved_at,
     });
@@ -257,13 +344,14 @@ async fn try_resolve(
     uow.commit().await?;
 
     tracing::info!(
-        problem_id,
+        problem_id = case.problem_id,
+        split_from = case.split_from,
         sku = case.sku,
-        quantity = case.quantity,
+        quantity,
         resolution = ?request.resolution,
         "Case resolved"
     );
-    Ok(Some(case))
+    Ok(Resolved::Done(case))
 }
 
 #[cfg(test)]
@@ -278,7 +366,13 @@ mod tests {
         let resolutions: Vec<String> = RESOLUTIONS.iter().map(name).collect();
         assert_eq!(
             resolutions,
-            ["restow", "return_to_vendor", "liquidate", "donate", "dispose"]
+            [
+                "restow",
+                "return_to_vendor",
+                "liquidate",
+                "donate",
+                "dispose"
+            ]
         );
     }
 }

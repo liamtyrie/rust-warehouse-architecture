@@ -37,6 +37,10 @@ pub const ORDER_ALLOCATIONS: &str = "inventory.order-allocations";
 /// (damaged on arrival) and stow (nowhere to put it).
 pub const PROBLEM_REPORTED: &str = "problem-solve.reported";
 pub const PROBLEM_RESOLVED: &str = "problem-solve.resolved";
+/// One event per bin visited: units taken out of a bin into an order's tote.
+pub const ITEM_PICKED: &str = "picking.item-picked";
+/// Order-level picking progress: `OrderPickingStarted`, then `OrderPicked`.
+pub const ORDER_PICKING: &str = "picking.order-progress";
 
 const DEAD_LETTER_SUFFIX: &str = ".dlq";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -98,6 +102,8 @@ pub fn main_topics() -> Vec<TopicSpec> {
         TopicSpec::new(ORDER_ALLOCATIONS, 6, flow),
         TopicSpec::new(PROBLEM_REPORTED, 3, flow),
         TopicSpec::new(PROBLEM_RESOLVED, 3, flow),
+        TopicSpec::new(ITEM_PICKED, 6, flow),
+        TopicSpec::new(ORDER_PICKING, 6, flow),
     ]
 }
 

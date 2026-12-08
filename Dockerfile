@@ -25,14 +25,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked \
         -p catalog-service -p inbound-relay -p stow-service -p inventory-service \
-        -p problem-solve-service -p order-service \
-        -p warehouse-api -p dock-simulator -p order-simulator -p warehouse-ops \
+        -p problem-solve-service -p order-service -p pick-service \
+        -p warehouse-api -p dock-simulator -p order-simulator -p pick-simulator \
+        -p warehouse-ops \
     && mkdir /out \
     && cp target/release/catalog-service target/release/inbound-relay \
           target/release/stow-service target/release/inventory-service \
           target/release/problem-solve-service target/release/order-service \
-          target/release/warehouse-api target/release/dock-simulator \
-          target/release/order-simulator target/release/warehouse-ops /out/
+          target/release/pick-service target/release/warehouse-api \
+          target/release/dock-simulator target/release/order-simulator \
+          target/release/pick-simulator target/release/warehouse-ops /out/
 
 FROM debian:trixie-slim
 RUN apt-get update \

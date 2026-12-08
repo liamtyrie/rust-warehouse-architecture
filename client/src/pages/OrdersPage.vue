@@ -25,6 +25,8 @@ const filters: { value: 'all' | OrderStatus; label: string }[] = [
   { value: 'placed', label: 'Placed' },
   { value: 'backordered', label: 'Backordered' },
   { value: 'allocated', label: 'Allocated' },
+  { value: 'picking', label: 'Picking' },
+  { value: 'picked', label: 'Picked' },
 ]
 
 // Expanded rows survive polling because they're keyed by order id.
@@ -150,7 +152,7 @@ const nameOf = (order: Order, sku: number) =>
                   </div>
 
                   <!-- Allocation -->
-                  <div v-if="order.status === 'allocated' && order.allocation">
+                  <div v-if="['allocated', 'picking', 'picked'].includes(order.status) && order.allocation">
                     <div class="text-muted-foreground mb-1 text-xs font-medium uppercase">
                       Pick from
                       <span v-if="order.allocated_at" class="normal-case">· allocated {{ time(order.allocated_at) }}</span>
@@ -193,6 +195,17 @@ const nameOf = (order: Order, sku: number) =>
                   <p v-else-if="order.status === 'placed'" class="text-muted-foreground text-xs">
                     Waiting for inventory to allocate ({{ age(order.placed_at) }}).
                   </p>
+
+                  <!-- Picking -->
+                  <div v-if="order.tote_id || order.picker_id || order.picked_at" class="text-xs">
+                    <div class="text-muted-foreground mb-1 font-medium uppercase">Picking</div>
+                    <div class="flex flex-wrap gap-x-4 gap-y-1">
+                      <span v-if="order.picker_id">Picker <span class="font-mono">{{ order.picker_id }}</span></span>
+                      <span v-if="order.tote_id">Tote <span class="font-mono">{{ order.tote_id }}</span></span>
+                      <span v-if="order.picked_at">Picked {{ time(order.picked_at) }}</span>
+                      <span v-else-if="order.status === 'picking'" class="text-muted-foreground">In progress</span>
+                    </div>
+                  </div>
                 </div>
               </TableCell>
             </TableRow>

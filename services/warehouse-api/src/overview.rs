@@ -40,7 +40,17 @@ const FLOW: &[(&str, &str, &[&str])] = &[
     (
         topics::ORDER_ALLOCATIONS,
         "inventory-service",
-        &["order-service"],
+        &["order-service", "pick-service"],
+    ),
+    (
+        topics::ITEM_PICKED,
+        "pick-service",
+        &["inventory-service.picks", "stow-service.picks"],
+    ),
+    (
+        topics::ORDER_PICKING,
+        "pick-service",
+        &["order-service.picking"],
     ),
 ];
 

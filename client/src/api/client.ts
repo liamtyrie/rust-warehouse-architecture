@@ -49,6 +49,8 @@ async function request<T>(url: string, init: RequestInit): Promise<T> {
     }
     throw new ApiError(detail || `HTTP ${response.status}`, response.status)
   }
+  // 204 No Content (e.g. "nothing to pick"): there's no body to parse.
+  if (response.status === 204) return null as T
   return (await response.json()) as T
 }
 

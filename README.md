@@ -49,11 +49,13 @@ services/                  long-running processes
   stow-service/            ItemsReceived → random stow into a bin that fits → ItemStowed
   inventory-service/       stock movements → balances + append-only ledger → StockLevelChanged
   problem-solve-service/   cases for damaged or unplaceable stock; a person decides what happens
-  order-service/           customer orders over HTTP → OrderPlaced; tracks allocation
+  order-service/           customer orders over HTTP → OrderPlaced; tracks allocation and picking
+  pick-service/            allocated orders → pick lists in walking order → ItemPicked, OrderPicked
   warehouse-api/           read-only backend for the dashboard; also serves it
 tools/
   dock-simulator/          simulates associates scanning deliveries → receipts + ItemsReceived
   order-simulator/         places customer orders over HTTP, like a website's checkout
+  pick-simulator/          pickers claiming and walking pick lists
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
 config/warehouse.toml      the site layout (one file per warehouse)
 seed/                      products.csv (catalog feed), inbound-stock.csv (delivery manifest)
@@ -74,9 +76,11 @@ docs/                      diagrams
 | `problem-solve.reported` | dock-simulator (via inbound-relay), stow | problem solve |
 | `problem-solve.resolved` | problem solve | stow (restows) |
 | `orders.order-placed` | orders | inventory (allocation) |
-| `inventory.order-allocations` | inventory | orders |
+| `inventory.order-allocations` | inventory | orders, picking |
+| `picking.item-picked` | picking | inventory (stock out, reservation released), stow (bin space freed) |
+| `picking.order-progress` | picking | orders |
 
-Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`, `warehouse_orders`).
+Each service owns its database (`warehouse_catalog`, `warehouse_inbound`, `warehouse_stow`, `warehouse_inventory`, `warehouse_problem_solve`, `warehouse_orders`, `warehouse_picking`).
 
 Services never call each other. When one needs another's data, it keeps its own copy built from events. For example, stow keeps a copy of the product catalog. Product events carry the full product and a version number, so the copy stays correct even when events are replayed or arrive out of order.
 
@@ -117,7 +121,25 @@ Both answers go on one topic, keyed by order id, so the order service sees them 
 reserved on each SKU = reserved across its bins = units in allocated orders
 ```
 
-Picking, packing and shipping are next.
+### Picking
+
+`pick-service` turns each allocated order into pick tasks, one per bin, and pickers work them in **pick lists**. A picker asks for work (`POST /api/pick-lists` with their `picker_id`) and gets the oldest waiting orders, as whole orders, up to 8 at a time and about 30 bin visits. Each order goes in its own tote on the picker's cart. The tasks are sorted into one walk through the building: floor by floor, zone by zone, and aisle by aisle in an S shape, up one aisle and back down the next, so the picker never walks an aisle empty-handed. The walk is worked out from the site layout. A picker who already has a list in progress gets it back, so a restarted handheld carries on where it left off.
+
+Confirming a pick (`POST /api/pick-lists/{id}/picks`) publishes `ItemPicked`, and an order's last pick also publishes `OrderPicked`; the tote is then ready for pack. Then:
+
+- **Inventory** lowers `on_hand` and `reserved` together and writes a `pick` ledger entry.
+- **Stow** gives the bin back its volume and weight (and its bay's weight). Bins now count units per SKU, so when a SKU's last unit leaves a bin, the SKU leaves the bin's list too, freeing single-SKU locations such as pallets.
+- **Orders** move to `picking` when they're put on a pick list, then to `picked`.
+
+Allocation and picking events arrive on different topics, so the order service can see them out of order (for example, picked before allocated when it's catching up). Each event always records its details, and an order's status only ever moves forwards, so the result is the same in any order. Two pickers asking for work at the same moment conflict on the same orders; the loser retries after a short random wait and gets the next ones.
+
+```
+picked units = pick movements in inventory's ledger
+reserved units = allocated units not yet picked
+units of each SKU in each bin: stow = inventory
+```
+
+Short picks (the bin doesn't hold what the books say) are next, then packing and shipping.
 
 ### Kafka topics
 
@@ -129,6 +151,7 @@ Topics are declared in [`crates/common-events/src/topics.rs`](crates/common-even
 | `inbound.items-received`, `stow.item-stowed`, `inventory.stock-level-changed` | 6 | 7 days |
 | `problem-solve.reported`, `problem-solve.resolved` | 3 | 7 days |
 | `orders.order-placed`, `inventory.order-allocations` | 6 | 7 days |
+| `picking.item-picked`, `picking.order-progress` | 6 | 7 days |
 | `<topic>.dlq` | 1 | 30 days |
 
 With 6 partitions, up to 6 instances of a service can share the work, and 1, 2, 3 or 6 instances split it evenly. Partitions are never added automatically, because adding them changes which partition each key maps to and breaks per-key ordering. Each service uses a single Kafka producer, shared by its outbox relay and its consumers' dead-lettering.
@@ -155,6 +178,7 @@ cargo run -p stow-service -- setup        # re-run whenever config/warehouse.tom
 cargo run -p inventory-service -- setup
 cargo run -p problem-solve-service -- setup
 cargo run -p order-service -- setup
+cargo run -p pick-service -- setup
 cargo run -p catalog-service -- import    # load seed/products.csv (or --csv <file>)
 
 # Each in its own terminal (`run` is the default subcommand)
@@ -164,6 +188,7 @@ cargo run -p inventory-service
 cargo run -p inbound-relay
 cargo run -p problem-solve-service
 cargo run -p order-service
+cargo run -p pick-service
 
 # Then simulate a shift at the dock (omit SCAN_DELAY_MS for realistic pacing;
 # DAMAGE_RATE is the share of scans with damaged units, default 0.02)
@@ -171,6 +196,9 @@ SCAN_DELAY_MS=0 cargo run -p dock-simulator
 
 # Place customer orders (ORDERS=0 keeps going until stopped)
 ORDERS=500 RATE=20 cargo run -p order-simulator
+
+# Send pickers out (they go home after IDLE_EXIT_SECS with nothing to pick)
+PICKERS=6 PICK_SECS=0.2 cargo run -p pick-simulator
 
 # Watch a topic
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
@@ -208,6 +236,7 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
   | inventory-service | 8094 |
   | problem-solve-service | 8095 |
   | order-service | 8096 |
+  | pick-service | 8097 |
 
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
 - **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.
@@ -227,6 +256,10 @@ kubectl -n warehouse logs job/dock-simulator-<revision> -f
 # Place a burst of customer orders
 helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
   --set orderSimulator.enabled=true --set orderSimulator.orders=1000 --set orderSimulator.rate=20
+
+# And a shift of pickers
+helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
+  --set pickSimulator.enabled=true --set pickSimulator.pickers=8
 
 kubectl --context kind-warehouse -n warehouse port-forward svc/warehouse-api 8090   # dashboard: http://localhost:8090
 kubectl -n warehouse exec deploy/stow-service -- warehouse-ops dlq list

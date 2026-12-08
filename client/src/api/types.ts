@@ -198,7 +198,7 @@ export interface ResolveRequest {
 
 // ── Orders and allocation ──────────────────────────────────────────────────────────────────
 
-export type OrderStatus = "placed" | "backordered" | "allocated"
+export type OrderStatus = "placed" | "backordered" | "allocated" | "picking" | "picked"
 
 export interface OrderLine {
   sku: number
@@ -238,6 +238,10 @@ export interface Order {
   allocated_at: string | null
   /** Set while backordered: what was short. */
   shortages: Shortage[] | null
+  /** Set once picking starts: who is picking it, and into which tote. */
+  picker_id: string | null
+  tote_id: string | null
+  picked_at: string | null
 }
 
 // GET /api/services/order-service/orders/summary
@@ -255,4 +259,92 @@ export interface Backorder {
   order_id: string
   lines: { sku: number; quantity: number }[]
   placed_at: string
+}
+
+// ── Picking ────────────────────────────────────────────────────────────────────────────────
+// Service: "pick-service" (port 8097).
+
+export type PickListStatus = "active" | "completed"
+export type PickTaskStatus = "assigned" | "picked"
+
+export interface PickTask {
+  task_id: string
+  order_id: string
+  /** The tote on the picker's cart that this order's items go into. */
+  tote_id: string
+  sku: number
+  bin_id: string
+  quantity: number
+  status: PickTaskStatus
+  picked_at: string | null
+  /** Position in the walk: tasks are already sorted by this. */
+  sequence: number
+}
+
+export interface PickListOrder {
+  order_id: string
+  tote_id: string
+  tasks: number
+  tasks_picked: number
+  units: number
+}
+
+// GET  /api/services/pick-service/pick-lists?status=active|completed&limit=50
+//      active: oldest first; completed: most recently completed first. Tasks NOT included (tasks: []).
+// GET  /api/services/pick-service/pick-lists/{pick_list_id}      (tasks included, in walk order)
+export interface PickList {
+  pick_list_id: string
+  picker_id: string
+  status: PickListStatus
+  orders: PickListOrder[]
+  tasks_total: number
+  tasks_picked: number
+  units_total: number
+  units_picked: number
+  created_at: string
+  completed_at: string | null
+  tasks: PickTask[]
+}
+
+// POST /api/services/pick-service/pick-lists        body: { picker_id: string, max_orders?: number }
+//   → 201 PickList (new, tasks included) | 200 PickList (the picker's existing active list, resumed)
+//   → 204 no content: nothing waiting to be picked
+//   → 400 { error } (missing picker_id)
+//
+// POST /api/services/pick-service/pick-lists/{pick_list_id}/picks   body: { task_id: string, quantity: number }
+//   quantity must equal the task's quantity (short picks come later: 422 { error } otherwise)
+//   → 200 PickResult | 404 unknown task/list | 409 already picked
+export interface PickResult {
+  task: PickTask
+  /** True if this pick finished its order (the tote is complete). */
+  order_complete: boolean
+  /** True if this pick finished the whole list. */
+  list_complete: boolean
+}
+
+// GET /api/services/pick-service/picking/summary
+export interface PickingSummary {
+  /** Allocated orders not yet on a pick list. */
+  waiting_orders: number
+  waiting_units: number
+  active_lists: number
+  /** Distinct pickers with an active list. */
+  active_pickers: number
+  units_picked_last_minute: number
+  orders_picked_last_minute: number
+  /** Age of the oldest order waiting for a pick list; null if none. */
+  oldest_waiting_secs: number | null
+}
+
+// GET /api/services/pick-service/picks/recent?limit=20   (most recent first)
+export interface RecentPick {
+  task_id: string
+  pick_list_id: string
+  picker_id: string
+  order_id: string
+  tote_id: string
+  sku: number
+  bin_id: string
+  quantity: number
+  picked_at: string
 }

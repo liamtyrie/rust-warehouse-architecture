@@ -5,7 +5,8 @@
 //!   transaction.
 //! - Inventory answers on `inventory.order-allocations` with `OrderAllocated` (stock reserved in
 //!   specific bins) or `OrderBackordered` (not enough stock yet; inventory retries when it
-//!   arrives). The order's status follows.
+//!   arrives). Picking then reports `OrderPickingStarted` and `OrderPicked`. The order's
+//!   status follows.
 //!
 //! Subcommands: `setup` (indexes, topics; run once as a Job) and `run` (the default).
 //! Environment: `HEALTH_PORT` (default 8096), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
@@ -14,6 +15,7 @@ mod api;
 mod catalog;
 mod handler;
 mod model;
+mod picking;
 
 use std::process::ExitCode;
 
@@ -32,6 +34,7 @@ use mongodb::{bson::doc, IndexModel};
 const DB_NAME: &str = "warehouse_orders";
 const CONSUMER_GROUP: &str = "order-service";
 const CATALOG_CONSUMER_GROUP: &str = "order-service.catalog";
+const PICKING_CONSUMER_GROUP: &str = "order-service.picking";
 const HEALTH_PORT: u16 = 8096;
 
 #[derive(Parser)]
@@ -68,7 +71,11 @@ async fn main() -> ExitCode {
 fn topics() -> Vec<TopicSpec> {
     topics::for_service(
         &[topics::ORDER_PLACED],
-        &[topics::PRODUCT_DETAILS_CHANGED, topics::ORDER_ALLOCATIONS],
+        &[
+            topics::PRODUCT_DETAILS_CHANGED,
+            topics::ORDER_ALLOCATIONS,
+            topics::ORDER_PICKING,
+        ],
     )
 }
 
@@ -113,6 +120,13 @@ async fn run() -> Result<(), BoxError> {
         topics::PRODUCT_DETAILS_CHANGED,
         CATALOG_CONSUMER_GROUP,
         Box::new(ProductReplicaHandler::new(db.collection("products"))),
+        producer.clone(),
+    )?;
+    let picking = EventConsumer::new(
+        &kafka,
+        topics::ORDER_PICKING,
+        PICKING_CONSUMER_GROUP,
+        Box::new(picking::PickingHandler::new(db.collection("orders"))),
         producer,
     )?;
 
@@ -145,6 +159,7 @@ async fn run() -> Result<(), BoxError> {
             ),
             Component::new("allocations consumer", allocations.start(&shutdown)),
             Component::new("catalog consumer", catalog.start(&shutdown)),
+            Component::new("picking consumer", picking.start(&shutdown)),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;
                 Ok::<_, BoxError>(())

@@ -2,12 +2,14 @@
 import {
   Boxes,
   ClipboardList,
+  Hand,
   LayoutDashboard,
   LifeBuoy,
   Moon,
   Network,
   PackageOpen,
   ScanBarcode,
+  ScanLine,
   ShoppingCart,
   Sun,
   Warehouse,
@@ -45,6 +47,8 @@ const icons = {
   storage: Warehouse,
   inventory: Boxes,
   orders: ShoppingCart,
+  picking: Hand,
+  'picking-station': ScanLine,
   catalog: ClipboardList,
   kafka: Network,
 } as const

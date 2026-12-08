@@ -16,6 +16,29 @@ pub struct SimConfig {
     pub orders: OrderConfig,
     pub shifts: Vec<Shift>,
     pub work: Work,
+    /// Large-item delivery: customers' addresses, the linehaul to the partner's hub, route
+    /// planning and van crews. Absent = orders carry no address and nobody delivers.
+    #[serde(default)]
+    pub delivery: Option<DeliverySim>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliverySim {
+    /// The hub, vans and areas (`config/delivery.toml`), shared with delivery-service.
+    pub config: String,
+    /// Driving time from the building to the hub, in simulated hours.
+    pub linehaul_hours: f64,
+    /// Times of day the hub plans the vans' routes, "HH:MM".
+    pub plan_at: Vec<String>,
+    /// The van crews' day: they set off on a planned route only within it (and finish the
+    /// route they're on even if it runs late).
+    pub crew_start: String,
+    pub crew_end: String,
+    /// Loading the van before setting off, in simulated minutes.
+    pub load_van_mins: f64,
+    /// Share of stops where nobody's in (or there's no way in) and the delivery fails.
+    pub failed_rate: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,6 +63,7 @@ pub struct Apis {
     pub pack: String,
     pub icqa: String,
     pub inventory: String,
+    pub delivery: String,
 }
 
 impl Default for Apis {
@@ -53,6 +77,7 @@ impl Default for Apis {
             pick: local(8097),
             icqa: local(8098),
             pack: local(8099),
+            delivery: local(8101),
         }
     }
 }
@@ -155,8 +180,9 @@ pub fn time_of_day(s: &str) -> Result<f64, String> {
 
 impl SimConfig {
     /// Read and check the file, then apply environment overrides: `SIM_SPEED`, `SIM_HOURS`,
-    /// `CATALOG_CSV`, `INBOUND_CSV`, and each API's base URL (`INBOUND_API`, `STOW_API`,
-    /// `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`).
+    /// `CATALOG_CSV`, `INBOUND_CSV`, `DELIVERY_CONFIG`, and each API's base URL (`INBOUND_API`,
+    /// `STOW_API`, `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`,
+    /// `DELIVERY_API`).
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("can't read {}: {e}", path.display()))?;
@@ -189,6 +215,7 @@ impl SimConfig {
             ("PACK_API", &mut self.apis.pack),
             ("ICQA_API", &mut self.apis.icqa),
             ("INVENTORY_API", &mut self.apis.inventory),
+            ("DELIVERY_API", &mut self.apis.delivery),
         ] {
             if let Some(v) = var(name) {
                 *url = v;
@@ -202,8 +229,12 @@ impl SimConfig {
             &mut self.apis.pack,
             &mut self.apis.icqa,
             &mut self.apis.inventory,
+            &mut self.apis.delivery,
         ] {
             *url = url.trim_end_matches('/').to_string();
+        }
+        if let (Some(d), Some(path)) = (self.delivery.as_mut(), var("DELIVERY_CONFIG")) {
+            d.config = path;
         }
     }
 
@@ -265,6 +296,17 @@ impl SimConfig {
         ] {
             if !(0.0..=1.0).contains(&x) {
                 return Err(format!("{name} must be between 0 and 1"));
+            }
+        }
+        if let Some(d) = &self.delivery {
+            if !non_negative(d.linehaul_hours) || !non_negative(d.load_van_mins) {
+                return Err("delivery.linehaul_hours and load_van_mins can't be negative".into());
+            }
+            if !(0.0..=1.0).contains(&d.failed_rate) {
+                return Err("delivery.failed_rate must be between 0 and 1".into());
+            }
+            for t in d.plan_at.iter().chain([&d.crew_start, &d.crew_end]) {
+                time_of_day(t)?;
             }
         }
         if w.orders_per_pick_list == 0 {

@@ -9,7 +9,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use common_events::catalog::LARGE_APPLIANCE;
 use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
-use common_events::orders::{DeliveryService, LineServices, OrderLine as EventLine, OrderPlaced};
+use common_events::orders::{Address, DeliveryService, LineServices, OrderLine as EventLine, OrderPlaced};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
@@ -82,6 +82,7 @@ struct OrderRow {
     packer_id: Option<String>,
     packed_at: Option<String>,
     shipped_at: Option<String>,
+    delivery_address: Option<Address>,
 }
 
 #[derive(Serialize)]
@@ -113,6 +114,7 @@ impl From<Order> for OrderRow {
             packer_id: o.packer_id,
             packed_at: o.packed_at.map(iso),
             shipped_at: o.shipped_at.map(iso),
+            delivery_address: o.delivery_address,
             replacements: {
                 let mut rows: Vec<ReplacementRow> = o
                     .replacements
@@ -219,6 +221,48 @@ struct PlaceRequest {
     order_id: Option<String>,
     customer_id: Option<String>,
     lines: Vec<LineRequest>,
+    /// Where to deliver. Optional, so older clients keep working.
+    #[serde(default)]
+    address: Option<Address>,
+}
+
+/// Tidy an address and check its postcode looks like a UK one (`TS5 6AB`, `NE1 4XY`...).
+fn clean_address(address: Address) -> Result<Address, String> {
+    let tidy = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact: String = address
+        .postcode
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_uppercase();
+    let (outward, inward) = compact.split_at(compact.len().saturating_sub(3));
+    let inward_ok = {
+        let c: Vec<char> = inward.chars().collect();
+        c.len() == 3 && c[0].is_ascii_digit() && c[1..].iter().all(|c| c.is_ascii_alphabetic())
+    };
+    let outward_ok = (2..=4).contains(&outward.len())
+        && outward.starts_with(|c: char| c.is_ascii_alphabetic())
+        && outward.chars().any(|c| c.is_ascii_digit())
+        && outward.chars().all(|c| c.is_ascii_alphanumeric());
+    if !inward_ok || !outward_ok {
+        return Err(format!("{:?} isn't a UK postcode", address.postcode));
+    }
+    let address = Address {
+        name: tidy(&address.name),
+        line1: tidy(&address.line1),
+        town: tidy(&address.town),
+        postcode: format!("{outward} {inward}"),
+    };
+    if address.line1.is_empty() || address.town.is_empty() {
+        return Err("an address needs line1 and town".into());
+    }
+    if [&address.name, &address.line1, &address.town]
+        .iter()
+        .any(|s| s.len() > 100)
+    {
+        return Err("address fields are at most 100 characters".into());
+    }
+    Ok(address)
 }
 
 /// Validate, then write the order and `OrderPlaced` in one transaction.
@@ -254,6 +298,11 @@ async fn place(State(outbox): State<Outbox>, Json(request): Json<PlaceRequest>) 
         None => uuid::Uuid::new_v4().to_string(),
     };
 
+    let address = match request.address.map(clean_address).transpose() {
+        Ok(address) => address,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
+    };
+
     if let Ok(Some(existing)) = orders(&outbox).find_one(doc! { "_id": &order_id }).await {
         return Json(OrderRow::from(existing)).into_response();
     }
@@ -263,6 +312,7 @@ async fn place(State(outbox): State<Outbox>, Json(request): Json<PlaceRequest>) 
         order_id.clone(),
         request.customer_id,
         request.lines,
+        address,
     )
     .await
     {
@@ -313,6 +363,7 @@ async fn try_place(
     order_id: String,
     customer_id: Option<String>,
     requested: Vec<LineRequest>,
+    address: Option<Address>,
 ) -> Result<Result<Order, Rejected>, PlaceError> {
     // One line per SKU, in the order first seen; services asked for on any of its lines.
     let mut lines: Vec<(u64, u32)> = Vec::new();
@@ -387,6 +438,7 @@ async fn try_place(
                 })
             })
             .collect(),
+        delivery_address: address.clone(),
     });
     let now = DateTime::from_millis(placed_at.timestamp_millis());
     let order = Order {
@@ -417,6 +469,7 @@ async fn try_place(
         packer_id: None,
         packed_at: None,
         shipped_at: None,
+        delivery_address: address,
     };
 
     let mut uow = outbox.begin().await?;
@@ -446,6 +499,27 @@ async fn try_place(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn address(postcode: &str) -> Address {
+        Address {
+            name: " Jo  Bloggs ".into(),
+            line1: "12 High Street".into(),
+            town: "Stockton-on-Tees".into(),
+            postcode: postcode.into(),
+        }
+    }
+
+    #[test]
+    fn postcodes_are_checked_and_tidied() {
+        let ok = clean_address(address("ts18 1ab")).unwrap();
+        assert_eq!(ok.postcode, "TS18 1AB");
+        assert_eq!(ok.name, "Jo Bloggs");
+        assert_eq!(clean_address(address("NE16AB")).unwrap().postcode, "NE1 6AB");
+        assert_eq!(clean_address(address("dh1 3le")).unwrap().postcode, "DH1 3LE");
+        for bad in ["", "TS5", "12345", "TS5 AAB", "T 6AB", "TS5Q 6AB!"] {
+            assert!(clean_address(address(bad)).is_err(), "{bad}");
+        }
+    }
 
     /// The dashboard matches on these exact strings.
     #[test]

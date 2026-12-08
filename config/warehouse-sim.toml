@@ -10,7 +10,7 @@
 # 2.4 hours, 60 runs a day in 24 minutes.
 #
 # Environment overrides: SIM_SPEED, SIM_HOURS, CATALOG_CSV, INBOUND_CSV, and the API base URLs
-# INBOUND_API, STOW_API, ORDER_API, PICK_API, PACK_API, ICQA_API, INVENTORY_API.
+# INBOUND_API, STOW_API, ORDER_API, PICK_API, PACK_API, ICQA_API, INVENTORY_API, DELIVERY_API.
 
 [clock]
 speed = 10.0
@@ -81,3 +81,16 @@ pack_unit = 6
 count_bin = 120
 damage_rate = 0.005
 short_pick_rate = 0.02
+
+# Large items go to the two-person partner's hub (see config/delivery.toml). Customers get
+# addresses in its areas; a linehaul driver takes each partner trailer to the hub; the hub
+# plans the vans' routes each morning; and each van's crew drives its route stop by stop.
+# Environment overrides: DELIVERY_CONFIG, DELIVERY_API. Leave this section out to skip it.
+[delivery]
+config = "config/delivery.toml"
+linehaul_hours = 2.5
+plan_at = ["06:30"]
+crew_start = "07:00"
+crew_end = "17:00"
+load_van_mins = 30
+failed_rate = 0.05

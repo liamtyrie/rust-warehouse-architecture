@@ -86,6 +86,10 @@ services:
     env:
       TRAILER_CAPACITY: "150"        # packages per trailer; a full trailer leaves at once
       TRAILER_DEPARTURE_SECS: "300"  # the longest a trailer waits at its door
+  # The two-person partner's hub: van routes for large items (areas in config/delivery.toml).
+  delivery-service:
+    replicas: 1
+    healthPort: 8101
 
 # Dashboard backend, which also serves the dashboard. Reach it with
 #   kubectl -n warehouse port-forward svc/warehouse-api 8090  →  http://localhost:8090

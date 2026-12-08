@@ -1,5 +1,6 @@
 //! `OrderPacked`: an order's labelled packages reach the dock and are loaded.
-//! `OrderPlaced`: the delivery services (installation, recycling) its customer chose.
+//! `OrderPlaced`: the delivery services (installation, recycling) its customer chose, and the
+//! delivery address, for the trailer manifests.
 
 use async_trait::async_trait;
 use common_events::orders::OrderPlaced;
@@ -60,8 +61,8 @@ impl MessageHandler for PackedIntake {
     }
 }
 
-/// Remembers the delivery services chosen at checkout, so the two-person crew's paperwork says
-/// what to do at each address. Normally the order arrives long before its packages; if it
+/// Remembers the delivery services chosen at checkout and the delivery address, so the
+/// carrier's manifest says where each package goes and what to do there. Normally the order arrives long before its packages; if it
 /// doesn't, the packages already loaded are updated too. Both writes are idempotent, so a
 /// redelivered event changes nothing.
 pub struct ServicesIntake {
@@ -75,12 +76,13 @@ impl ServicesIntake {
 
     async fn on_placed(&self, placed: &OrderPlaced) -> Result<(), mongodb::error::Error> {
         let lines = to_bson(&placed.services)?;
+        let address = to_bson(&placed.delivery_address)?;
         self.dock
             .order_services
             .clone_with_type::<mongodb::bson::Document>()
             .update_one(
                 doc! { "_id": &placed.order_id },
-                doc! { "$set": { "lines": lines } },
+                doc! { "$set": { "lines": lines, "address": address } },
             )
             .upsert(true)
             .await?;
@@ -107,7 +109,7 @@ impl MessageHandler for ServicesIntake {
                 incoming.event_type
             )));
         }
-        if incoming.payload.services.is_empty() {
+        if incoming.payload.services.is_empty() && incoming.payload.delivery_address.is_none() {
             return Ok(());
         }
         self.on_placed(&incoming.payload)

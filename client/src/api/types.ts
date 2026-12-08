@@ -302,6 +302,8 @@ export interface Order {
   packed_at: string | null
   /** Set once every package has left on a trailer. */
   shipped_at: string | null
+  /** Where the order is going; null on orders placed before addresses existed. */
+  delivery_address: Address | null
 }
 
 /** One of an order's labelled packages. */
@@ -865,4 +867,194 @@ export interface StowingSummary {
   totes_done_last_hour: number
   units_to_problem_solve_last_hour: number
   oldest_waiting_secs: number | null
+}
+
+// ── Two-person delivery (delivery-service) ─────────────────────────────────────────────────
+// Two-person trailers go by linehaul to the partner's hub in Teesside. Each morning the hub plans
+// one route per van (8 vans, one per North East area), filled by postcode district, oldest parcels
+// first, while they fit by volume, weight and stop count. Amazon plans the stop order. Crews
+// report each stop delivered or failed; a failed parcel goes back to the hub, and after 3 failed
+// attempts it goes to exception.
+//
+// Service: "delivery-service". Errors are { error }: 404 not found, 409 conflict, 422 invalid.
+
+export interface Address {
+  name: string
+  line1: string
+  town: string
+  postcode: string
+}
+
+export type ParcelStatus = "in_transit" | "at_depot" | "planned" | "out_for_delivery" | "delivered" | "exception"
+export type RouteStatus = "planned" | "out" | "complete"
+export type StopStatus = "pending" | "delivered" | "failed"
+export type LinehaulStatus = "in_transit" | "arrived"
+export type HeldReason = "van_busy" | "van_full" | "too_big" | "unknown_area"
+
+// GET /api/services/delivery-service/depot/summary
+export interface DepotSummary {
+  depot: string
+  parcels: Record<ParcelStatus, number>
+  /** Parcels at the hub that didn't make a route. */
+  held: number
+  linehaul_in_transit: number
+  routes_planned: number
+  routes_out: number
+  routes_completed_last_24h: number
+  delivered_last_24h: number
+  failed_last_24h: number
+  installed_last_24h: number
+  recycled_last_24h: number
+}
+
+export interface RouteStop {
+  /** 1..N, the order Amazon planned. */
+  seq: number
+  address: Address
+  lat: number
+  lon: number
+  orders: string[]
+  packages: string[]
+  tracking_numbers: string[]
+  services: DeliveryService[]
+  leg_km: number
+  drive_mins: number
+  service_mins: number
+  status: StopStatus
+  completed_at: string | null
+  installed: boolean
+  recycled: boolean
+  /** Why it failed. */
+  reason: string | null
+}
+
+// GET /api/services/delivery-service/routes?status=&van=&limit=   (newest first)
+// GET /api/services/delivery-service/routes/{route_id}
+export interface RouteRow {
+  route_id: string
+  van: string
+  area: string
+  status: RouteStatus
+  crew: string | null
+  stops_total: number
+  stops_done: number
+  delivered: number
+  failed: number
+  /** Seq of the next pending stop; null when none are left. */
+  next_stop: number | null
+  installations: number
+  recycling: number
+  distance_km: number
+  /** Last stop back to the hub (included in distance_km). */
+  return_km: number
+  planned_mins: number
+  volume_m3: number
+  weight_kg: number
+  planned_at: string
+  started_at: string | null
+  completed_at: string | null
+  stops: RouteStop[]
+}
+
+// GET /api/services/delivery-service/vans
+export interface VanFleet {
+  usable_m3: number
+  max_weight_kg: number
+  max_stops: number
+  vans: Van[]
+}
+export interface Van {
+  van: string
+  area: string
+  districts: { code: string; town: string }[]
+  /** Parcels at the hub for this area, not on a route. */
+  waiting: number
+  /** The active route, or the most recent one. */
+  route: RouteRow | null
+}
+
+// GET /api/services/delivery-service/linehaul?status=&limit=
+export interface Linehaul {
+  trailer_id: string
+  door: string
+  packages: number
+  status: LinehaulStatus
+  departed_at: string
+  arrived_at: string | null
+  exceptions: number
+}
+
+// GET /api/services/delivery-service/parcels?status=&van=&held=true&q=&limit=
+export interface Parcel {
+  package_id: string
+  order_id: string
+  tracking_number: string
+  trailer_id: string
+  carton: CartonCode
+  length_mm: number
+  width_mm: number
+  height_mm: number
+  weight_g: number
+  services: DeliveryService[]
+  address: Address | null
+  van: string | null
+  area: string | null
+  status: ParcelStatus
+  attempts: number
+  route_id: string | null
+  stop: number | null
+  waiting_since: string | null
+  delivered_at: string | null
+  installed: boolean
+  recycled: boolean
+  note: string | null
+  updated_at: string
+}
+
+// POST /api/services/delivery-service/routes/plan  body {}
+export interface PlanResult {
+  routes: RouteRow[]
+  held: { package_id: string; reason: HeldReason }[]
+}
+
+// POST /api/services/delivery-service/routes/{route_id}/stops/{seq}/complete
+//   Only the next pending stop (409 otherwise). installed/recycled only if the stop ordered them.
+export interface CompleteStop {
+  outcome: "delivered" | "failed"
+  installed?: boolean
+  recycled?: boolean
+  reason?: string
+}
+
+// GET /api/services/delivery-service/tracking/{tracking number | order id | package id}  (404 if nothing)
+export interface Tracking {
+  query: string
+  parcels: TrackedParcel[]
+}
+export interface TrackedParcel {
+  package_id: string
+  tracking_number: string
+  order_id: string
+  status: ParcelStatus
+  services: DeliveryService[]
+  town: string | null
+  postcode: string | null
+  van: string | null
+  area: string | null
+  attempts: number
+  route_id: string | null
+  route_status: RouteStatus | null
+  stop: number | null
+  stops_total: number | null
+  /** The stop the crew is on (route out only). */
+  now_serving: number | null
+  /** Pending stops before this one (planned or out for delivery). */
+  stops_ahead: number | null
+  /** At the plan's pace, from where the crew is now (route out only). */
+  minutes_away: number | null
+  delivered_at: string | null
+  installed: boolean
+  recycled: boolean
+  note: string | null
+  history: { at: string; status: ParcelStatus; note: string | null }[]
 }

@@ -73,7 +73,7 @@ async fn main() -> ExitCode {
 
 fn topics() -> Vec<TopicSpec> {
     topics::for_service(
-        &[topics::ORDER_SHIPPED],
+        &[topics::ORDER_SHIPPED, topics::TRAILER_DEPARTED],
         &[topics::ORDER_PACKED, topics::ORDER_PLACED],
     )
 }

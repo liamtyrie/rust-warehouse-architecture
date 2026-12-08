@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{SimConfig, Staff};
 
-const DAY: f64 = 86_400.0;
+pub const DAY: f64 = 86_400.0;
 
 /// Simulated time: real time multiplied by the speed factor, starting at a time of day.
 pub struct Clock {
@@ -179,6 +179,12 @@ pub struct Stats {
     pub counts: AtomicU64,
     pub orders_packed: AtomicU64,
     pub packages: AtomicU64,
+    pub linehaul_arrived: AtomicU64,
+    pub routes_planned: AtomicU64,
+    pub stops_delivered: AtomicU64,
+    pub stops_failed: AtomicU64,
+    pub installed: AtomicU64,
+    pub recycled: AtomicU64,
 }
 
 impl Stats {
@@ -205,6 +211,12 @@ impl Stats {
             "counts": g(&self.counts),
             "orders_packed": g(&self.orders_packed),
             "packages": g(&self.packages),
+            "linehaul_arrived": g(&self.linehaul_arrived),
+            "routes_planned": g(&self.routes_planned),
+            "stops_delivered": g(&self.stops_delivered),
+            "stops_failed": g(&self.stops_failed),
+            "installed": g(&self.installed),
+            "recycled": g(&self.recycled),
         })
     }
 }

@@ -52,6 +52,8 @@ pub const STOCK_ADJUSTMENTS: &str = "inventory.stock-adjustments";
 pub const ORDER_PACKED: &str = "packing.order-packed";
 /// Orders whose last package has left on a trailer (`OrderShipped`), keyed by order.
 pub const ORDER_SHIPPED: &str = "shipping.order-shipped";
+/// Trailers that have left, with their manifests (`TrailerDeparted`), keyed by trailer.
+pub const TRAILER_DEPARTED: &str = "shipping.trailer-departed";
 
 const DEAD_LETTER_SUFFIX: &str = ".dlq";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -120,6 +122,7 @@ pub fn main_topics() -> Vec<TopicSpec> {
         TopicSpec::new(STOCK_ADJUSTMENTS, 3, flow),
         TopicSpec::new(ORDER_PACKED, 6, flow),
         TopicSpec::new(ORDER_SHIPPED, 6, flow),
+        TopicSpec::new(TRAILER_DEPARTED, 3, flow),
     ]
 }
 

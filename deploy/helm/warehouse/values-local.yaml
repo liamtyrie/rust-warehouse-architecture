@@ -51,6 +51,9 @@ services:
     env:
       TRAILER_CAPACITY: "40"
       TRAILER_DEPARTURE_SECS: "60"
+  delivery-service:
+    replicas: 1
+    healthPort: 8101
 
 # React quickly so scaling is visible during a simulated shift.
 autoscaling:

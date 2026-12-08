@@ -1,3 +1,4 @@
+use common_events::orders::Address;
 use std::collections::BTreeMap;
 
 use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
@@ -72,6 +73,8 @@ pub struct Order {
     pub packed_at: Option<DateTime>,
     #[serde(default)]
     pub shipped_at: Option<DateTime>,
+    #[serde(default)]
+    pub delivery_address: Option<Address>,
 }
 
 /// A labelled package, and the trailer it left on.

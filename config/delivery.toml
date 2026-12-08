@@ -1,0 +1,132 @@
+# Large-item delivery: the two-person partner's hub, its vans, and the areas they cover.
+#
+# Trailers of large items (fridge freezers, washing machines...) leave the building for the
+# partner's hub. The hub sorts the day's parcels into one van per area by postcode district,
+# as many as fit, and Amazon plans each van's route: the order of the stops, so customers
+# can see where they are in the queue.
+#
+# Read by delivery-service (`DELIVERY_CONFIG`) and by warehouse-sim, which gives customers
+# addresses in these districts (`weight` is each district's share of customers).
+#
+# Coordinates are approximate district centres. A stop's position is its district's centre
+# plus a fixed offset derived from the full postcode, within `radius_km` (default 2).
+
+[depot]
+name = "Two-person delivery hub, Teesside"
+lat = 54.555
+lon = -1.280
+
+# Each van is a Luton box van with a crew of two.
+[vans]
+volume_m3 = 20.0
+# Share of the box that can actually be filled with appliances.
+fill = 0.8
+max_weight_kg = 1200
+# A crew's day: each stop takes a while with installations.
+max_stops = 20
+
+[timing]
+# Average speed on the road, and road distance per straight-line distance.
+speed_kmh = 45
+road_factor = 1.3
+# Minutes at a stop: carrying in and paperwork, plus fitting the new appliance, plus
+# disconnecting and loading the old one.
+stop_mins = 10
+install_mins = 30
+recycle_mins = 10
+# Delivery attempts before a parcel is returned to the building.
+max_attempts = 3
+
+[[areas]]
+van = "VAN-01"
+name = "Middlesbrough"
+districts = [
+  { code = "TS1", town = "Middlesbrough", lat = 54.574, lon = -1.236, weight = 2, radius_km = 1 },
+  { code = "TS2", town = "Middlesbrough", lat = 54.583, lon = -1.222, weight = 1, radius_km = 1 },
+  { code = "TS3", town = "Middlesbrough", lat = 54.567, lon = -1.195, weight = 3 },
+  { code = "TS4", town = "Middlesbrough", lat = 54.558, lon = -1.228, weight = 2, radius_km = 1 },
+  { code = "TS5", town = "Middlesbrough", lat = 54.552, lon = -1.255, weight = 4 },
+  { code = "TS7", town = "Middlesbrough", lat = 54.537, lon = -1.190, weight = 3 },
+  { code = "TS8", town = "Middlesbrough", lat = 54.520, lon = -1.215, weight = 3 },
+]
+
+[[areas]]
+van = "VAN-02"
+name = "Stockton, Thornaby & Billingham"
+districts = [
+  { code = "TS17", town = "Stockton-on-Tees", lat = 54.535, lon = -1.300, weight = 4 },
+  { code = "TS18", town = "Stockton-on-Tees", lat = 54.563, lon = -1.320, weight = 3 },
+  { code = "TS19", town = "Stockton-on-Tees", lat = 54.577, lon = -1.345, weight = 3 },
+  { code = "TS20", town = "Stockton-on-Tees", lat = 54.592, lon = -1.305, weight = 2 },
+  { code = "TS21", town = "Stockton-on-Tees", lat = 54.640, lon = -1.420, weight = 1, radius_km = 4 },
+  { code = "TS23", town = "Billingham", lat = 54.605, lon = -1.290, weight = 2 },
+]
+
+[[areas]]
+van = "VAN-03"
+name = "Hartlepool & Peterlee"
+districts = [
+  { code = "TS24", town = "Hartlepool", lat = 54.690, lon = -1.215, weight = 2 },
+  { code = "TS25", town = "Hartlepool", lat = 54.670, lon = -1.225, weight = 3 },
+  { code = "TS26", town = "Hartlepool", lat = 54.693, lon = -1.240, weight = 2 },
+  { code = "SR8", town = "Peterlee", lat = 54.760, lon = -1.330, weight = 2, radius_km = 3 },
+]
+
+[[areas]]
+van = "VAN-04"
+name = "Redcar & Cleveland, and Whitby"
+districts = [
+  { code = "TS6", town = "Middlesbrough", lat = 54.567, lon = -1.140, weight = 3 },
+  { code = "TS10", town = "Redcar", lat = 54.612, lon = -1.070, weight = 3 },
+  { code = "TS11", town = "Redcar", lat = 54.598, lon = -1.020, weight = 2 },
+  { code = "TS12", town = "Saltburn-by-the-Sea", lat = 54.580, lon = -0.975, weight = 1, radius_km = 3 },
+  { code = "TS14", town = "Guisborough", lat = 54.535, lon = -1.055, weight = 2 },
+  { code = "YO21", town = "Whitby", lat = 54.485, lon = -0.615, weight = 1, radius_km = 4 },
+]
+
+[[areas]]
+van = "VAN-05"
+name = "Darlington, Yarm & North Yorkshire"
+districts = [
+  { code = "DL1", town = "Darlington", lat = 54.530, lon = -1.540, weight = 3 },
+  { code = "DL3", town = "Darlington", lat = 54.530, lon = -1.575, weight = 3 },
+  { code = "TS15", town = "Yarm", lat = 54.505, lon = -1.355, weight = 2 },
+  { code = "TS9", town = "Stokesley", lat = 54.475, lon = -1.180, weight = 1, radius_km = 4 },
+  { code = "DL6", town = "Northallerton", lat = 54.355, lon = -1.420, weight = 1, radius_km = 4 },
+  { code = "DL7", town = "Northallerton", lat = 54.340, lon = -1.440, weight = 1, radius_km = 4 },
+]
+
+[[areas]]
+van = "VAN-06"
+name = "Durham & Bishop Auckland"
+districts = [
+  { code = "DH1", town = "Durham", lat = 54.778, lon = -1.570, weight = 3 },
+  { code = "DH2", town = "Chester le Street", lat = 54.855, lon = -1.585, weight = 2 },
+  { code = "DH6", town = "Durham", lat = 54.745, lon = -1.460, weight = 1, radius_km = 3 },
+  { code = "DL5", town = "Newton Aycliffe", lat = 54.620, lon = -1.570, weight = 2 },
+  { code = "DL14", town = "Bishop Auckland", lat = 54.660, lon = -1.680, weight = 2, radius_km = 3 },
+  { code = "DL16", town = "Spennymoor", lat = 54.700, lon = -1.600, weight = 1 },
+]
+
+[[areas]]
+van = "VAN-07"
+name = "Sunderland"
+districts = [
+  { code = "SR1", town = "Sunderland", lat = 54.905, lon = -1.380, weight = 1, radius_km = 1 },
+  { code = "SR2", town = "Sunderland", lat = 54.890, lon = -1.375, weight = 2 },
+  { code = "SR3", town = "Sunderland", lat = 54.880, lon = -1.410, weight = 2 },
+  { code = "SR4", town = "Sunderland", lat = 54.900, lon = -1.420, weight = 2 },
+  { code = "SR5", town = "Sunderland", lat = 54.920, lon = -1.410, weight = 2 },
+]
+
+[[areas]]
+van = "VAN-08"
+name = "Newcastle & Gateshead"
+districts = [
+  { code = "NE1", town = "Newcastle upon Tyne", lat = 54.972, lon = -1.613, weight = 1, radius_km = 1 },
+  { code = "NE3", town = "Newcastle upon Tyne", lat = 55.010, lon = -1.630, weight = 3 },
+  { code = "NE4", town = "Newcastle upon Tyne", lat = 54.970, lon = -1.645, weight = 2 },
+  { code = "NE6", town = "Newcastle upon Tyne", lat = 54.975, lon = -1.570, weight = 3 },
+  { code = "NE8", town = "Gateshead", lat = 54.955, lon = -1.605, weight = 2 },
+  { code = "NE9", town = "Gateshead", lat = 54.935, lon = -1.590, weight = 2 },
+]

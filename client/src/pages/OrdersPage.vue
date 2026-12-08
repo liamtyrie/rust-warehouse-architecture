@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ChevronRight } from '@lucide/vue'
+import { ChevronRight, MapPin, PackageSearch } from '@lucide/vue'
 import { useIntervalFn } from '@vueuse/core'
 import { computed, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import type { Order, OrderStatus } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -44,6 +45,10 @@ function toggle(id: string) {
 const now = ref(Date.now())
 useIntervalFn(() => (now.value = Date.now()), 5000)
 const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).getTime()) / 1000))
+
+/** Two-person parcels are tracked through the partner's hub. */
+const twoPerson = (order: Order) => order.packages?.some((p) => p.carrier === 'two_person') ?? false
+const trackLink = (order: Order) => ({ path: '/delivery/track', query: { q: order.order_id } })
 
 const nameOf = (order: Order, sku: number) =>
   order.lines.find((l) => l.sku === sku)?.name ?? names.value.get(sku) ?? '–'
@@ -107,6 +112,7 @@ const nameOf = (order: Order, sku: number) =>
             <TableHead>Placed</TableHead>
             <TableHead>Order</TableHead>
             <TableHead>Customer</TableHead>
+            <TableHead>Deliver to</TableHead>
             <TableHead class="text-right">Lines</TableHead>
             <TableHead class="text-right">Units</TableHead>
             <TableHead>Status</TableHead>
@@ -129,6 +135,12 @@ const nameOf = (order: Order, sku: number) =>
               <TableCell class="text-muted-foreground text-xs" :title="dateTime(order.placed_at)">{{ time(order.placed_at) }}</TableCell>
               <TableCell class="font-mono text-xs" :title="order.order_id">{{ shortId(order.order_id) }}</TableCell>
               <TableCell class="font-mono text-xs">{{ order.customer_id }}</TableCell>
+              <TableCell class="text-xs">
+                <template v-if="order.delivery_address">
+                  {{ order.delivery_address.town }} <span class="font-mono">{{ order.delivery_address.postcode }}</span>
+                </template>
+                <span v-else class="text-muted-foreground">–</span>
+              </TableCell>
               <TableCell class="text-right font-mono tabular-nums">{{ fmt(order.lines.length) }}</TableCell>
               <TableCell class="text-right font-mono tabular-nums">{{ fmt(totalUnits(order.lines)) }}</TableCell>
               <TableCell>
@@ -141,13 +153,37 @@ const nameOf = (order: Order, sku: number) =>
                 >
                   Short pick
                 </Badge>
+                <RouterLink
+                  v-if="twoPerson(order)"
+                  :to="trackLink(order)"
+                  class="text-muted-foreground hover:text-foreground ml-2 inline-flex items-center gap-1 text-xs hover:underline"
+                  title="Track the two-person delivery"
+                  @click.stop
+                >
+                  <PackageSearch class="size-3.5" /> Track
+                </RouterLink>
               </TableCell>
             </TableRow>
 
             <TableRow v-if="expanded.has(order.order_id)" class="bg-muted/30 hover:bg-muted/30">
               <TableCell />
-              <TableCell colspan="6" class="py-3">
+              <TableCell colspan="7" class="py-3">
                 <div class="grid gap-4 lg:grid-cols-2">
+                  <!-- Delivery address -->
+                  <div v-if="order.delivery_address" class="text-xs lg:col-span-2">
+                    <div class="text-muted-foreground mb-1 font-medium uppercase">Deliver to</div>
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span class="flex items-center gap-1.5">
+                        <MapPin class="size-3.5" />
+                        {{ order.delivery_address.name }}, {{ order.delivery_address.line1 }}, {{ order.delivery_address.town }}
+                        <span class="font-mono">{{ order.delivery_address.postcode }}</span>
+                      </span>
+                      <RouterLink v-if="twoPerson(order)" :to="trackLink(order)" class="inline-flex items-center gap-1 hover:underline">
+                        <PackageSearch class="size-3.5" /> Track the two-person delivery
+                      </RouterLink>
+                    </div>
+                  </div>
+
                   <!-- Lines -->
                   <div>
                     <div class="text-muted-foreground mb-1 text-xs font-medium uppercase">Lines</div>
@@ -313,7 +349,7 @@ const nameOf = (order: Order, sku: number) =>
             </TableRow>
           </template>
           <TableRow v-if="orders.data.value && !orders.data.value.length">
-            <TableCell colspan="7" class="text-muted-foreground py-6 text-center">
+            <TableCell colspan="8" class="text-muted-foreground py-6 text-center">
               No {{ filter === 'all' ? '' : orderStatusLabel[filter].toLowerCase() + ' ' }}orders.
             </TableCell>
           </TableRow>

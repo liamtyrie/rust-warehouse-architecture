@@ -3,15 +3,17 @@
 //! Every package loaded onto a carrier's trailer updates that trailer's document, so two
 //! loads racing for the same trailer conflict and one is retried: counts are exact, and a
 //! trailer never takes more than its capacity. Departing a trailer marks its packages shipped
-//! and, for each order whose last package that was, publishes `OrderShipped`, all in the
-//! caller's transaction.
+//! and, for each order whose last package that was, publishes `OrderShipped`; it also publishes
+//! the trailer's manifest (`TrailerDeparted`) for the carrier. All in the caller's transaction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use chrono::Utc;
 use common_events::packing::{OrderPacked, Package};
-use common_events::shipping::{OrderShipped, ShippedPackage};
+use common_events::shipping::{
+    ManifestPackage, OrderShipped, ShippedPackage, TrailerDeparted,
+};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxError, UnitOfWork};
 use futures_util::TryStreamExt;
@@ -178,6 +180,9 @@ impl Dock {
                 tracking_number: package.tracking_number.clone(),
                 carton: package.carton.clone(),
                 weight_g: weight,
+                length_mm: package.length_mm,
+                width_mm: package.width_mm,
+                height_mm: package.height_mm,
                 trailer_id: trailer.trailer_id.clone(),
                 status: PackageStatus::Loaded,
                 loaded_at: now,
@@ -241,6 +246,8 @@ impl Dock {
         for p in &on_board {
             *per_order.entry(p.order_id.clone()).or_default() += 1;
         }
+        self.publish_manifest(uow, &trailer, &on_board, &per_order, now)
+            .await?;
 
         let mut shipped = Vec::new();
         for (order_id, count) in per_order {
@@ -310,6 +317,53 @@ impl Dock {
             "Trailer departed"
         );
         Ok(Some(shipped))
+    }
+
+    /// The carrier's list of what's on the trailer, where each package goes, and what to do
+    /// there.
+    async fn publish_manifest(
+        &self,
+        uow: &mut UnitOfWork,
+        trailer: &Trailer,
+        on_board: &[LoadedPackage],
+        orders: &BTreeMap<String, u32>,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<(), OutboxError> {
+        let ids: Vec<&String> = orders.keys().collect();
+        let addresses: HashMap<String, OrderServices> = self
+            .order_services
+            .find(doc! { "_id": { "$in": ids } })
+            .session(uow.session())
+            .await?
+            .stream(uow.session())
+            .try_collect::<Vec<_>>()
+            .await?
+            .into_iter()
+            .map(|o| (o.order_id.clone(), o))
+            .collect();
+        let event = EventEnvelope::new(TrailerDeparted {
+            trailer_id: trailer.trailer_id.clone(),
+            carrier: trailer.carrier,
+            door: trailer.door.clone(),
+            packages: on_board
+                .iter()
+                .map(|p| ManifestPackage {
+                    package_id: p.package_id.clone(),
+                    order_id: p.order_id.clone(),
+                    tracking_number: p.tracking_number.clone(),
+                    carton: p.carton.clone(),
+                    length_mm: p.length_mm,
+                    width_mm: p.width_mm,
+                    height_mm: p.height_mm,
+                    weight_g: u32::try_from(p.weight_g).unwrap_or(u32::MAX),
+                    services: p.services.clone(),
+                    address: addresses.get(&p.order_id).and_then(|o| o.address.clone()),
+                })
+                .collect(),
+            departed_at: now,
+        });
+        uow.publish(&event).await?;
+        Ok(())
     }
 
     /// Depart a trailer in its own transaction, retrying write conflicts.

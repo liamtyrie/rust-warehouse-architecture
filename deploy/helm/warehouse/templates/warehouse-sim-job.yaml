@@ -1,0 +1,26 @@
+{{- if .Values.warehouseSim.enabled }}
+# The building simulation. Named per release revision so each
+# `helm upgrade --set warehouseSim.enabled=true` starts a fresh run.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: warehouse-sim-{{ .Release.Revision }}
+  labels:
+    {{- include "warehouse.labels" . | nindent 4 }}
+    app.kubernetes.io/name: warehouse-sim
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: warehouse-sim
+    spec:
+      {{- $s := .Values.warehouseSim }}
+      {{- $env := list (dict "name" "SIM_SPEED" "value" (toString $s.speed)) (dict "name" "SIM_HOURS" "value" (toString $s.hours)) }}
+      {{- range $api, $service := dict "INBOUND_API" "inbound-relay" "STOW_API" "stow-service" "ORDER_API" "order-service" "PICK_API" "pick-service" "PACK_API" "pack-service" "ICQA_API" "icqa-service" "INVENTORY_API" "inventory-service" }}
+      {{- $port := (index $.Values.services $service).healthPort }}
+      {{- $env = append $env (dict "name" $api "value" (printf "http://%s:%v" $service $port)) }}
+      {{- end }}
+      {{- include "warehouse.jobPod" (dict "ctx" . "name" "warehouse-sim" "command" (list "warehouse-sim") "extraEnv" $env) | nindent 6 }}
+{{- end }}

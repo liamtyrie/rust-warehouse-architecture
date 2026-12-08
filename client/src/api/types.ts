@@ -78,6 +78,10 @@ export interface StowedItem {
   quantity: number
   bin_id: string
   stowed_at: string
+  /** Who scanned it into the bin (null for older, automatic put-aways). */
+  stower_id: string | null
+  /** The tote it came out of (null for older data). */
+  tote_id: string | null
 }
 
 // GET /api/services/inventory-service/stock/summary
@@ -158,6 +162,9 @@ export interface Receipt {
   damaged: number
   received_by: number
   received_at: string
+  /** The case it came out of and the tote its units went into (null for older data). */
+  case_id: string | null
+  tote_id: string | null
 }
 
 // GET /api/services/catalog-service/products?q=<name or sku>&limit=50
@@ -655,4 +662,186 @@ export interface ShippingSummary {
   /** Trailer settings, for display. */
   trailer_capacity: number
   departure_interval_secs: number
+}
+
+// ── inbound-relay: the receiving dock ──────────────────────────────────────────────────────
+// Trucks arrive with a manifest of cases (cartons of one product each). A truck backs onto a
+// free inbound door (IN-01..IN-04) or waits in the yard. Unloaders pull cases onto the dock;
+// when the last case is off, the truck leaves and the next one in the yard takes its door.
+// Receivers take the case that has waited longest on the dock, scan its units into a tote,
+// set aside damaged units (to Problem Solve) and confirm: that publishes ItemsReceived and the
+// tote goes to stow.
+
+export type TruckStatus = "yard" | "unloading" | "departed"
+
+export interface Truck {
+  /** e.g. "TRK-1A2B3C4D" */
+  truck_id: string
+  shipment_id: number
+  status: TruckStatus
+  /** e.g. "IN-02" while unloading (and kept after departing); null in the yard. */
+  door: string | null
+  cases: number
+  units: number
+  cases_unloaded: number
+  cases_received: number
+  arrived_at: string
+  docked_at: string | null
+  departed_at: string | null
+}
+
+// GET  /api/services/inbound-relay/trucks?status=yard|unloading|departed&limit=50
+//      yard/unloading oldest first; departed most recently departed first. Default unloading.
+// GET  /api/services/inbound-relay/trucks/{truck_id}  → Truck | 404
+// POST /api/services/inbound-relay/trucks  body { truck_id?, shipment_id, cases: { sku, quantity }[] }
+// POST /api/services/inbound-relay/trucks/{truck_id}/unload  body { associate_id }
+//      → 200 Case (now on_dock) | 204 truck already empty | 404 | 409 { error }
+
+// GET /api/services/inbound-relay/dock/doors   one row per door, in order
+export interface InboundDoor {
+  /** e.g. "IN-01" */
+  door: string
+  truck: Truck | null
+}
+
+export type CaseStatus = "on_truck" | "on_dock" | "receiving" | "received"
+
+/** A case (carton of one product). No product names: look them up from catalog-service. */
+export interface InboundCase {
+  /** e.g. "CASE-1A2B3C4D" */
+  case_id: string
+  truck_id: string
+  shipment_id: number
+  sku: number
+  /** Units in the case. */
+  quantity: number
+  status: CaseStatus
+  /** Unloader id, e.g. "UL-01". */
+  unloaded_by: string | null
+  unloaded_at: string | null
+  /** The receiver's badge number. */
+  receiver_id: number | null
+  claimed_at: string | null
+  received_at: string | null
+  /** The tote the units went into. */
+  tote_id: string | null
+  receipt_id: string | null
+  damaged: number
+}
+
+// GET  /api/services/inbound-relay/cases?status=on_dock|receiving|received|on_truck&truck_id=&limit=50
+//      on_dock/receiving oldest-unloaded first; received most recent first; on_truck in unload order.
+// GET  /api/services/inbound-relay/cases/{case_id}  → InboundCase | 404
+// POST /api/services/inbound-relay/cases/claim  body { receiver_id: number }
+//      → 201 (new, receiving) | 200 (receiver's current one, resumed) | 204 dock empty
+// POST /api/services/inbound-relay/cases/{case_id}/receive  body { receiver_id, tote_id, damaged? }
+//      → 200 InboundCase (received) | 404 | 409 { error } | 422 { error } (damaged > quantity) | 400
+
+// GET /api/services/inbound-relay/dock/summary
+export interface DockSummary {
+  doors: number
+  trucks_unloading: number
+  trucks_in_yard: number
+  trucks_departed_last_hour: number
+  cases_on_trucks: number
+  cases_on_dock: number
+  cases_receiving: number
+  active_receivers: number
+  cases_received_last_hour: number
+  units_received_last_hour: number
+  oldest_on_dock_secs: number | null
+}
+
+// ── stow-service: stow stations ────────────────────────────────────────────────────────────
+// A stower takes the tote that has waited longest. Stow suggests a bin for the next item (it
+// reserves the space); the stower scans the bin then the item, and only then is the put-away
+// recorded and ItemStowed published. Units no bin can take are listed as problems on the tote.
+
+export type ToteStatus = "waiting" | "stowing" | "done"
+/** restow: units Problem Solve sent back (tote id "PS-…"). */
+export type ToteSource = "receive" | "restow"
+
+export interface StowToteItem {
+  sku: number
+  name: string
+  receipt_id: string
+  /** Units put in the tote. */
+  received: number
+  /** Still in the tote. */
+  remaining: number
+  stowed: number
+  to_problem_solve: number
+}
+
+export interface BinLocation {
+  floor: string
+  zone: string
+  aisle: string
+  bay: string
+  shelf: string
+  location_type: string
+}
+
+export interface StowSuggestion {
+  sku: number
+  name: string
+  /** The bin to scan. */
+  bin_id: string
+  /** Units to put there. */
+  quantity: number
+  /** Where the bin is (null only if the bin vanished). */
+  location: BinLocation | null
+}
+
+export interface StowProblem {
+  problem_id: string
+  sku: number
+  name: string
+  quantity: number
+  reason: ProblemReason
+  detail: string
+}
+
+export interface StowTote {
+  /** One trip of a physical tote through stow (use this in URLs). */
+  trip_id: string
+  /** The tote's barcode. */
+  tote_id: string
+  status: ToteStatus
+  source: ToteSource
+  stower_id: string | null
+  units: number
+  remaining: number
+  stowed: number
+  to_problem_solve: number
+  items: StowToteItem[]
+  /** Set while stowing; null once done. */
+  suggestion: StowSuggestion | null
+  /** Units the stower must take to Problem Solve. */
+  problems: StowProblem[]
+  created_at: string
+  claimed_at: string | null
+  completed_at: string | null
+}
+
+// GET  /api/services/stow-service/stow-totes?status=waiting|stowing|done&limit=50
+//      waiting/stowing oldest first; done most recently finished first. Default waiting.
+// GET  /api/services/stow-service/stow-totes/{trip_id}  → StowTote | 404
+// POST /api/services/stow-service/stow-totes/claim  body { stower_id }
+//      → 201 (new) | 200 (stower's current tote, resumed) | 204 nothing to stow | 503 { error } (retry)
+//      May come back already "done" if nothing could be placed: then only `problems` matter.
+// POST /api/services/stow-service/stow-totes/{trip_id}/stow  body { stower_id, bin_id, sku }
+//      → 200 StowTote (next suggestion, or "done") | 404 | 409 { error } | 503
+
+// GET /api/services/stow-service/stowing/summary
+export interface StowingSummary {
+  totes_waiting: number
+  units_waiting: number
+  totes_stowing: number
+  active_stowers: number
+  units_stowed_last_minute: number
+  units_stowed_last_hour: number
+  totes_done_last_hour: number
+  units_to_problem_solve_last_hour: number
+  oldest_waiting_secs: number | null
 }

@@ -258,8 +258,10 @@ fn available(item: &Item, units: i64, excluded_bays: &[String]) -> Document {
     filter
 }
 
-/// Reserve space for up to `quantity` units of `item`. Units that can't be placed come back as
-/// the allocation's shortfall rather than an error, so the rest can still be put away.
+/// Reserve space for up to `quantity` units of `item` in at most `max_bins` bins. Units that
+/// can't be placed come back as the allocation's shortfall rather than an error, so the rest can
+/// still be put away. Units left over only because `max_bins` was reached are neither placed
+/// nor a shortfall: the caller asks again for them later.
 ///
 /// Runs inside the caller's transaction, so if anything later fails every reservation is rolled
 /// back with it. Concurrent stows touching the same bin cause a write conflict, which aborts one
@@ -270,6 +272,7 @@ pub async fn allocate(
     session: &mut ClientSession,
     item: &Item,
     quantity: u32,
+    max_bins: usize,
 ) -> mongodb::error::Result<Allocation> {
     let mut remaining = i64::from(quantity);
     let mut placements = Vec::new();
@@ -277,7 +280,7 @@ pub async fn allocate(
     let mut full_bays: Vec<String> = Vec::new();
 
     for _ in 0..MAX_PLACEMENT_ATTEMPTS {
-        if remaining == 0 {
+        if remaining == 0 || placements.len() >= max_bins {
             break;
         }
 
@@ -357,8 +360,8 @@ pub async fn allocate(
         remaining -= take;
     }
 
-    // Only reached if the attempt limit ran out (many bins each taking a few units).
-    let shortfall = (remaining > 0).then(|| Shortfall {
+    // Only a shortfall if the attempt limit ran out (many bins each taking a few units).
+    let shortfall = (remaining > 0 && placements.len() < max_bins).then(|| Shortfall {
         units: remaining as u32,
         reason: ProblemReason::NoSpace,
         detail: format!("no free space for {remaining} remaining units"),

@@ -664,23 +664,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dock-simulator"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "common-events",
- "common-outbox",
- "common-runtime",
- "csv",
- "mongodb",
- "rand 0.10.4",
- "serde",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "duct"
 version = "0.13.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1259,6 +1242,7 @@ name = "inbound-relay"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "clap",
  "common-events",
  "common-kafka",
@@ -1267,8 +1251,10 @@ dependencies = [
  "futures-util",
  "mongodb",
  "serde",
+ "serde_json",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1740,22 +1726,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "order-simulator"
-version = "0.1.0"
-dependencies = [
- "common-runtime",
- "csv",
- "rand 0.10.4",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "os_pipe"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1785,20 +1755,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "pack-simulator"
-version = "0.1.0"
-dependencies = [
- "common-runtime",
- "rand 0.10.4",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -1860,20 +1816,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "pick-simulator"
-version = "0.1.0"
-dependencies = [
- "common-runtime",
- "rand 0.10.4",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -3148,6 +3090,23 @@ dependencies = [
  "common-kafka",
  "rdkafka",
  "tokio",
+]
+
+[[package]]
+name = "warehouse-sim"
+version = "0.1.0"
+dependencies = [
+ "common-runtime",
+ "csv",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

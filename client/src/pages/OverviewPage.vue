@@ -35,12 +35,15 @@ const storageFill = computed(() => {
   <ErrorBanner v-if="overview.error.value" :error="overview.error.value" title="Overview unavailable" />
 
   <div class="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-    <StatTile
-      label="Units received"
-      :loading="receipts.isPending.value"
-      :value="fmt(receipts.data.value?.units)"
-      :hint="receipts.data.value ? `${fmt(receipts.data.value.last_hour_units)} in the last hour` : undefined"
-    />
+    <RouterLink to="/receiving" class="focus-visible:ring-ring rounded-xl focus-visible:ring-2 focus-visible:outline-none">
+      <StatTile
+        label="Units received"
+        class="hover:bg-muted/50 h-full transition-colors"
+        :loading="receipts.isPending.value"
+        :value="fmt(receipts.data.value?.units)"
+        :hint="receipts.data.value ? `${fmt(receipts.data.value.last_hour_units)} in the last hour →` : undefined"
+      />
+    </RouterLink>
     <StatTile
       label="Units in stock"
       :loading="stock.isPending.value"

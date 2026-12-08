@@ -118,6 +118,101 @@ pub struct StowedItem {
     pub bin_id: String,
     pub stowed_at: DateTime,
     pub correlation_id: String,
+    /// Who stowed it and from which tote (absent on put-aways from before stowers).
+    #[serde(default)]
+    pub stower_id: Option<String>,
+    #[serde(default)]
+    pub tote_id: Option<String>,
+}
+
+/// Where a tote's contents came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToteSource {
+    /// Filled by a receiver from cases off the dock.
+    Receive,
+    /// Units Problem Solve sent back to stow.
+    Restow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToteStatus {
+    /// Waiting for a stower.
+    Waiting,
+    /// A stower has it.
+    Stowing,
+    /// Empty: everything stowed, or taken to Problem Solve.
+    Done,
+}
+
+/// One receipt's units in a tote.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToteItem {
+    pub sku: u64,
+    pub receipt_id: String,
+    /// Units that went into the tote.
+    pub received: u32,
+    /// Units still in the tote.
+    pub remaining: u32,
+    pub stowed: u32,
+    /// Units taken to Problem Solve because no bin could take them.
+    pub to_problem_solve: u32,
+    /// Of the event that put them in the tote, so the put-away traces back to it.
+    pub correlation_id: String,
+    pub event_id: String,
+}
+
+/// Where the stower should put the next units. The bin space is reserved when it's suggested,
+/// so two stowers are never sent to the same last bit of room.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub sku: u64,
+    pub receipt_id: String,
+    pub bin_id: String,
+    pub quantity: u32,
+}
+
+/// Units the stower has to take to Problem Solve instead.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToteProblem {
+    pub problem_id: String,
+    pub sku: u64,
+    pub quantity: u32,
+    pub reason: common_events::problem_solve::ProblemReason,
+    pub detail: String,
+}
+
+/// One trip of a tote through stow: filled at receive, emptied into bins by a stower. Physical
+/// totes are reused, so the same `tote_id` has a new trip each time it's filled again; at most
+/// one trip per tote is open.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StowTote {
+    #[serde(rename = "_id")]
+    pub trip_id: String,
+    pub tote_id: String,
+    /// True until the tote is empty.
+    pub open: bool,
+    pub status: ToteStatus,
+    pub source: ToteSource,
+    pub items: Vec<ToteItem>,
+    pub stower_id: Option<String>,
+    pub suggestion: Option<Suggestion>,
+    #[serde(default)]
+    pub problems: Vec<ToteProblem>,
+    pub created_at: DateTime,
+    pub claimed_at: Option<DateTime>,
+    pub completed_at: Option<DateTime>,
+}
+
+impl StowTote {
+    pub fn units(&self) -> u32 {
+        self.items.iter().map(|i| i.received).sum()
+    }
+
+    pub fn remaining(&self) -> u32 {
+        self.items.iter().map(|i| i.remaining).sum()
+    }
 }
 
 #[cfg(test)]

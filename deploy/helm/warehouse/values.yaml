@@ -110,40 +110,14 @@ resources:
 # Time allowed to finish the message in hand, commit and leave the consumer group after SIGTERM.
 terminationGracePeriodSeconds: 30
 
-# A one-off simulated shift at the dock (receipts + ItemsReceived). Enable to generate traffic.
-dockSimulator:
+# The building simulation (warehouse-sim): trucks, unloaders, receivers, stowers, customers,
+# pickers, counters and packers working in scaled real time, following the shifts, order curve
+# and task durations in config/warehouse-sim.toml (baked into the image). Enable to bring the
+# building to life; each `helm upgrade` with it enabled starts a fresh run.
+warehouseSim:
   enabled: false
-  scanDelayMs: 50
-  shifts: 1      # ~100 scans per shift
-  damageRate: 0.02  # share of scans with units damaged on arrival (→ Problem Solve)
-  docks: 1       # dock doors scanning in parallel (pods)
-
-# A burst of customer orders, placed over HTTP through order-service. Enable to generate
-# outbound traffic.
-orderSimulator:
-  enabled: false
-  orders: 500    # 0 = keep ordering until the Job is deleted
-  rate: 10       # orders per second
-
-# A shift of simulated pickers working pick lists through pick-service. Enable to move
-# allocated orders on to picked.
-pickSimulator:
-  enabled: false
-  pickers: 4
-  pickSecs: 1.0       # average time per pick, walking included
-  ordersPerList: 8    # totes on each picker's cart
-  idleExitSecs: 120   # go home after this long with nothing to pick (0 = never)
-  shortRate: 0.03     # share of picks where the bin holds fewer units than the books say
-  counters: 1         # ICQA counters counting the bins those shorts flag
-  countSecs: 3.0      # average time per count, walking included
-
-# A shift of simulated packers working the pack queue through pack-service. Enable to move
-# picked orders on to packed; ship-service then loads and dispatches trailers by itself.
-packSimulator:
-  enabled: false
-  packers: 2
-  packSecs: 2.0       # average time per order (plus a tenth of that per unit)
-  idleExitSecs: 120   # go home after this long with nothing to pack (0 = never)
+  speed: 10      # simulated seconds per real second (1 = real time, 60 = a day in 24 minutes)
+  hours: 24      # simulated hours to run before the Job finishes (0 = until deleted)
 
 podSecurityContext:
   runAsNonRoot: true

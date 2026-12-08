@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{topics, DomainEvent};
 
-/// Stock has been physically received and scanned at a dock door.
+/// Stock has been received: a receiver opened a case from the dock, scanned its units and put
+/// them into a tote for stow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ItemsReceived {
     pub receipt_id: String,
@@ -13,6 +14,10 @@ pub struct ItemsReceived {
     /// Id of the associate who scanned the items.
     pub received_by: u64,
     pub received_at: DateTime<Utc>,
+    /// The tote the receiver put the units into, which goes to stow. Absent on receipts from
+    /// before totes were tracked; stow then treats each receipt as its own tote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tote_id: Option<String>,
 }
 
 impl DomainEvent for ItemsReceived {

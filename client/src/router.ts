@@ -3,6 +3,9 @@ import { createRouter, createWebHistory } from 'vue-router'
 export const pages = [
   { path: '/', name: 'overview', title: 'Overview', component: () => import('@/pages/OverviewPage.vue') },
   { path: '/receiving', name: 'receiving', title: 'Receiving', component: () => import('@/pages/ReceivingPage.vue') },
+  { path: '/receiving/station', name: 'receiving-station', title: 'Receive station', component: () => import('@/pages/ReceiveStationPage.vue') },
+  { path: '/stow', name: 'stowing', title: 'Stowing', component: () => import('@/pages/StowingPage.vue') },
+  { path: '/stow/station', name: 'stowing-station', title: 'Stow station', component: () => import('@/pages/StowStationPage.vue') },
   { path: '/problem-solve', name: 'problem-solve', title: 'Problem Solve', component: () => import('@/pages/ProblemSolvePage.vue') },
   { path: '/problem-solve/scan', name: 'problem-solve-scan', title: 'Scan station', component: () => import('@/pages/ScanStationPage.vue') },
   { path: '/storage', name: 'storage', title: 'Storage', component: () => import('@/pages/StoragePage.vue') },

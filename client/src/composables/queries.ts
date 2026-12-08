@@ -3,7 +3,16 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { computed, toValue } from 'vue'
 import { getFromService, getJson, postToService } from '@/api/client'
 import type {
+  CaseStatus,
   CountStatus,
+  DockSummary,
+  InboundCase,
+  InboundDoor,
+  StowingSummary,
+  StowTote,
+  ToteStatus,
+  Truck,
+  TruckStatus,
   Door,
   PackingSummary,
   PackJob,
@@ -92,6 +101,102 @@ export function useRecentReceipts(limit = 20) {
   return useQuery({
     queryKey: ['inbound', 'recent', limit],
     queryFn: () => getFromService<Receipt[]>('inbound-relay', 'receipts/recent', { limit }),
+  })
+}
+
+const INBOUND = 'inbound-relay'
+
+export function useDockSummary() {
+  return useQuery({
+    queryKey: ['inbound', 'dock', 'summary'],
+    queryFn: () => getFromService<DockSummary>(INBOUND, 'dock/summary'),
+  })
+}
+
+/** One row per inbound door, in order, with the truck unloading there (null if empty). */
+export function useInboundDoors() {
+  return useQuery({
+    queryKey: ['inbound', 'dock', 'doors'],
+    queryFn: () => getFromService<InboundDoor[]>(INBOUND, 'dock/doors'),
+  })
+}
+
+/** Yard/unloading oldest first; departed most recently departed first. */
+export function useTrucks(status: TruckStatus, limit = 50) {
+  return useQuery({
+    queryKey: ['inbound', 'trucks', status, limit],
+    queryFn: () => getFromService<Truck[]>(INBOUND, 'trucks', { status, limit }),
+  })
+}
+
+/** On dock/receiving oldest-unloaded first; received most recent first. */
+export function useCases(status: CaseStatus, limit = 50) {
+  return useQuery({
+    queryKey: ['inbound', 'cases', status, limit],
+    queryFn: () => getFromService<InboundCase[]>(INBOUND, 'cases', { status, limit }),
+  })
+}
+
+/** Claim the case that has waited longest on the dock, or resume the receiver's current one. Null when the dock is empty. */
+export function useClaimCase() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: { receiver_id: number }) => postToService<InboundCase | null>(INBOUND, 'cases/claim', request),
+    onSettled: () => client.invalidateQueries({ queryKey: ['inbound'] }),
+  })
+}
+
+/** Confirm a case received into a tote: publishes ItemsReceived and sends the tote to stow. */
+export function useReceiveCase() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ caseId, ...body }: { caseId: string; receiver_id: number; tote_id: string; damaged: number }) =>
+      postToService<InboundCase>(INBOUND, `cases/${encodeURIComponent(caseId)}/receive`, body),
+    onSettled: () => {
+      client.invalidateQueries({ queryKey: ['inbound'] })
+      client.invalidateQueries({ queryKey: ['stow'] })
+      client.invalidateQueries({ queryKey: ['problem-solve'] })
+    },
+  })
+}
+
+const STOW = 'stow-service'
+
+export function useStowingSummary() {
+  return useQuery({
+    queryKey: ['stow', 'stowing', 'summary'],
+    queryFn: () => getFromService<StowingSummary>(STOW, 'stowing/summary'),
+  })
+}
+
+/** Waiting/stowing oldest first; done most recently finished first. */
+export function useStowTotes(status: ToteStatus, limit = 50) {
+  return useQuery({
+    queryKey: ['stow', 'totes', status, limit],
+    queryFn: () => getFromService<StowTote[]>(STOW, 'stow-totes', { status, limit }),
+  })
+}
+
+/** Claim the tote that has waited longest, or resume the stower's current one. Null when nothing is waiting. */
+export function useClaimStowTote() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: { stower_id: string }) => postToService<StowTote | null>(STOW, 'stow-totes/claim', request),
+    onSettled: () => client.invalidateQueries({ queryKey: ['stow'] }),
+  })
+}
+
+/** Record a put-away the stower scanned (bin, then item). Returns the tote with its next suggestion. */
+export function useStowItem() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ tripId, ...body }: { tripId: string; stower_id: string; bin_id: string; sku: number }) =>
+      postToService<StowTote>(STOW, `stow-totes/${encodeURIComponent(tripId)}/stow`, body),
+    onSettled: () => {
+      client.invalidateQueries({ queryKey: ['stow'] })
+      client.invalidateQueries({ queryKey: ['inventory'] })
+      client.invalidateQueries({ queryKey: ['problem-solve'] })
+    },
   })
 }
 

@@ -1,7 +1,5 @@
-//! Read-only HTTP API for dashboards: receiving activity at the dock.
-//!
-//! The receipts are written by the dock (here, `dock-simulator`) in the inbound database, which
-//! this service owns alongside the outbox it relays.
+//! Read-only HTTP API for dashboards: receipts, and the outbox. The dock's own routes (trucks,
+//! cases, receiving) are in [`crate::dock`].
 
 use axum::extract::{Query, State};
 use axum::routing::get;
@@ -85,6 +83,10 @@ struct StoredReceipt {
     damaged: u32,
     received_by: u64,
     received_at: DateTime,
+    #[serde(default)]
+    case_id: Option<String>,
+    #[serde(default)]
+    tote_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -96,6 +98,8 @@ struct ReceiptRow {
     damaged: u32,
     received_by: u64,
     received_at: String,
+    case_id: Option<String>,
+    tote_id: Option<String>,
 }
 
 async fn recent(
@@ -121,6 +125,8 @@ async fn recent(
                 damaged: r.damaged,
                 received_by: r.received_by,
                 received_at: iso(r.received_at),
+                case_id: r.case_id,
+                tote_id: r.tote_id,
             })
             .collect(),
     ))

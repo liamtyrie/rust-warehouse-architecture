@@ -1,4 +1,5 @@
-//! Read-only HTTP API for dashboards: how full the building is, and recent put-aways.
+//! Read-only HTTP API for dashboards: how full the building is, and recent put-aways. The stow
+//! station's routes are in [`crate::station`].
 
 use std::collections::BTreeMap;
 
@@ -151,6 +152,8 @@ struct StowedRow {
     quantity: u32,
     bin_id: String,
     stowed_at: String,
+    stower_id: Option<String>,
+    tote_id: Option<String>,
 }
 
 async fn recent(
@@ -175,6 +178,8 @@ async fn recent(
                 quantity: i.quantity,
                 bin_id: i.bin_id,
                 stowed_at: iso(i.stowed_at),
+                stower_id: i.stower_id,
+                tote_id: i.tote_id,
             })
             .collect(),
     ))

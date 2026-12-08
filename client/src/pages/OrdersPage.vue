@@ -13,7 +13,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useOrders, useOrderSummary, useProductNames } from '@/composables/queries'
 import { dateTime, duration, fmt, time } from '@/lib/format'
 import { orderStatusLabel, orderStatusTone, shortId, totalUnits } from '@/lib/orders'
-import { carrierLabel, carrierTone, weight } from '@/lib/outbound'
+import { carrierLabel, carrierTone, serviceLabel, serviceTone, weight } from '@/lib/outbound'
 
 const summary = useOrderSummary()
 const { names } = useProductNames()
@@ -155,7 +155,14 @@ const nameOf = (order: Order, sku: number) =>
                       <tbody>
                         <tr v-for="line in order.lines" :key="line.sku" class="border-b last:border-0">
                           <td class="py-1 pr-2 font-mono">{{ line.sku }}</td>
-                          <td class="max-w-56 truncate py-1 pr-2">{{ line.name || names.get(line.sku) || '–' }}</td>
+                          <td class="max-w-56 py-1 pr-2">
+                            <span class="block truncate">{{ line.name || names.get(line.sku) || '–' }}</span>
+                            <span v-if="line.services?.length" class="mt-0.5 flex flex-wrap gap-1">
+                              <Badge v-for="svc in line.services" :key="svc" variant="secondary" :class="serviceTone[svc]">
+                                {{ serviceLabel[svc] }}
+                              </Badge>
+                            </span>
+                          </td>
                           <td class="py-1 text-right font-mono tabular-nums">× {{ fmt(line.quantity) }}</td>
                         </tr>
                       </tbody>

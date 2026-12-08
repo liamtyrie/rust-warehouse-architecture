@@ -1,9 +1,12 @@
 //! `OrderPacked`: an order's labelled packages reach the dock and are loaded.
+//! `OrderPlaced`: the delivery services (installation, recycling) its customer chose.
 
 use async_trait::async_trait;
+use common_events::orders::OrderPlaced;
 use common_events::packing::OrderPacked;
 use common_events::{DomainEvent, EventEnvelope};
 use common_kafka::{KafkaError, KafkaResult, MessageHandler};
+use mongodb::bson::{doc, to_bson};
 
 use crate::dock::Dock;
 
@@ -52,6 +55,62 @@ impl MessageHandler for PackedIntake {
         }
         // Write conflicts (two orders loading onto the same trailer) are retried here.
         self.on_packed(&incoming)
+            .await
+            .map_err(|e| KafkaError::Handler(e.to_string()))
+    }
+}
+
+/// Remembers the delivery services chosen at checkout, so the two-person crew's paperwork says
+/// what to do at each address. Normally the order arrives long before its packages; if it
+/// doesn't, the packages already loaded are updated too. Both writes are idempotent, so a
+/// redelivered event changes nothing.
+pub struct ServicesIntake {
+    dock: Dock,
+}
+
+impl ServicesIntake {
+    pub fn new(dock: Dock) -> Self {
+        Self { dock }
+    }
+
+    async fn on_placed(&self, placed: &OrderPlaced) -> Result<(), mongodb::error::Error> {
+        let lines = to_bson(&placed.services)?;
+        self.dock
+            .order_services
+            .clone_with_type::<mongodb::bson::Document>()
+            .update_one(
+                doc! { "_id": &placed.order_id },
+                doc! { "$set": { "lines": lines } },
+            )
+            .upsert(true)
+            .await?;
+        for line in &placed.services {
+            self.dock
+                .packages
+                .update_many(
+                    doc! { "order_id": &placed.order_id, "skus": line.sku as i64 },
+                    doc! { "$addToSet": { "services": { "$each": to_bson(&line.services)? } } },
+                )
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MessageHandler for ServicesIntake {
+    async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
+        let incoming: EventEnvelope<OrderPlaced> = serde_json::from_slice(payload)?;
+        if incoming.event_type != OrderPlaced::EVENT_TYPE {
+            return Err(KafkaError::Rejected(format!(
+                "unexpected event type {}",
+                incoming.event_type
+            )));
+        }
+        if incoming.payload.services.is_empty() {
+            return Ok(());
+        }
+        self.on_placed(&incoming.payload)
             .await
             .map_err(|e| KafkaError::Handler(e.to_string()))
     }

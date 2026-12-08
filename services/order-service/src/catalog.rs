@@ -33,6 +33,7 @@ impl MessageHandler for ProductReplicaHandler {
             sku: p.sku,
             version: p.version,
             name: p.name,
+            category: p.category,
         };
         // Replace only an older copy; a duplicate-key error means we already hold this version
         // or newer, so the event is stale.

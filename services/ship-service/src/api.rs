@@ -5,6 +5,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use std::collections::HashMap;
+
+use common_events::orders::DeliveryService;
 use common_events::packing::Carrier;
 use common_outbox::OutboxStats;
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
@@ -49,6 +52,9 @@ struct TrailerRow {
     departs_at: Option<String>,
     departed_at: Option<String>,
     departure_reason: Option<DepartureReason>,
+    /// Packages whose delivery includes installation, and taking an old appliance away.
+    installations: u32,
+    recycling: u32,
 }
 
 impl From<Trailer> for TrailerRow {
@@ -65,8 +71,56 @@ impl From<Trailer> for TrailerRow {
             opened_at: iso(t.opened_at),
             departed_at: t.departed_at.map(iso),
             departure_reason: t.departure_reason,
+            installations: 0,
+            recycling: 0,
         }
     }
+}
+
+/// Trailers as rows, with how many of their deliveries include each service.
+async fn trailer_rows(
+    dock: &Dock,
+    trailers: Vec<Trailer>,
+) -> Result<Vec<TrailerRow>, mongodb::error::Error> {
+    let ids: Vec<&str> = trailers.iter().map(|t| t.trailer_id.as_str()).collect();
+    let mut counts: HashMap<(String, String), u32> = HashMap::new();
+    let mut cursor = dock
+        .packages
+        .clone_with_type::<Document>()
+        .aggregate([
+            doc! { "$match": { "trailer_id": { "$in": ids }, "services.0": { "$exists": true } } },
+            doc! { "$unwind": "$services" },
+            doc! { "$group": { "_id": { "trailer": "$trailer_id", "service": "$services" }, "n": { "$sum": 1 } } },
+        ])
+        .await?;
+    while let Some(d) = cursor.try_next().await? {
+        let id = d.get_document("_id").ok();
+        let key =
+            id.and_then(|id| Some((id.get_str("trailer").ok()?, id.get_str("service").ok()?)));
+        if let Some((trailer, service)) = key {
+            counts.insert(
+                (trailer.to_string(), service.to_string()),
+                d.get_i32("n").unwrap_or(0) as u32,
+            );
+        }
+    }
+    Ok(trailers
+        .into_iter()
+        .map(|t| {
+            let count = |service: &str| {
+                counts
+                    .get(&(t.trailer_id.clone(), service.to_string()))
+                    .copied()
+                    .unwrap_or(0)
+            };
+            let (installations, recycling) = (count("installation"), count("recycling"));
+            TrailerRow {
+                installations,
+                recycling,
+                ..TrailerRow::from(t)
+            }
+        })
+        .collect())
 }
 
 #[derive(Serialize)]
@@ -83,10 +137,14 @@ async fn doors(State(dock): State<Dock>) -> ApiResult<Vec<DoorRow>> {
             .trailers
             .find_one(doc! { "carrier": to_bson(&carrier)?, "status": "loading" })
             .await?;
+        let trailer = match trailer {
+            Some(t) => trailer_rows(&dock, vec![t]).await?.pop(),
+            None => None,
+        };
         rows.push(DoorRow {
             door: door(carrier),
             carrier,
-            trailer: trailer.map(TrailerRow::from),
+            trailer,
         });
     }
     Ok(Json(rows))
@@ -115,7 +173,7 @@ async fn trailers(
         .await?
         .try_collect()
         .await?;
-    Ok(Json(found.into_iter().map(TrailerRow::from).collect()))
+    Ok(Json(trailer_rows(&dock, found).await?))
 }
 
 #[derive(Serialize)]
@@ -126,6 +184,7 @@ struct PackageRow {
     carton: String,
     weight_g: i64,
     loaded_at: String,
+    services: Vec<DeliveryService>,
 }
 
 #[derive(Serialize)]
@@ -148,12 +207,13 @@ async fn one(State(dock): State<Dock>, Path(trailer_id): Path<String>) -> Respon
             .await?
             .try_collect()
             .await?;
+        let trailer = trailer_rows(&dock, vec![trailer]).await?.remove(0);
         Ok(Some((trailer, packages)))
     }
     .await;
     match found {
         Ok(Some((trailer, packages))) => Json(TrailerDetail {
-            trailer: TrailerRow::from(trailer),
+            trailer,
             package_list: packages
                 .into_iter()
                 .map(|p| PackageRow {
@@ -163,6 +223,7 @@ async fn one(State(dock): State<Dock>, Path(trailer_id): Path<String>) -> Respon
                     carton: p.carton,
                     weight_g: p.weight_g,
                     loaded_at: iso(p.loaded_at),
+                    services: p.services,
                 })
                 .collect(),
         })
@@ -179,7 +240,10 @@ async fn depart(State(dock): State<Dock>, Path(trailer_id): Path<String>) -> Res
         .await
     {
         Ok(Some(_)) => match dock.trailers.find_one(doc! { "_id": &trailer_id }).await {
-            Ok(Some(t)) => Json(TrailerRow::from(t)).into_response(),
+            Ok(Some(t)) => match trailer_rows(&dock, vec![t]).await {
+                Ok(mut rows) => Json(rows.remove(0)).into_response(),
+                Err(e) => ApiError::from(e).into_response(),
+            },
             Ok(None) => error(StatusCode::NOT_FOUND, format!("no trailer {trailer_id}")),
             Err(e) => ApiError::from(e).into_response(),
         },
@@ -201,7 +265,12 @@ struct Summary {
     packages_shipped_last_hour: u64,
     departures_last_hour: u64,
     trailer_capacity: u32,
+    two_person_capacity: u32,
     departure_interval_secs: u64,
+    /// Large items that left in the last hour with installation, or old-appliance collection,
+    /// booked.
+    installations_shipped_last_hour: u64,
+    recycling_shipped_last_hour: u64,
 }
 
 async fn summary(State(dock): State<Dock>) -> ApiResult<Summary> {
@@ -229,6 +298,13 @@ async fn summary(State(dock): State<Dock>) -> ApiResult<Summary> {
             .count_documents(doc! { "departed_at": { "$gte": hour } })
             .await?,
         trailer_capacity: dock.settings.capacity,
+        two_person_capacity: dock.settings.two_person_capacity,
+        installations_shipped_last_hour: packages
+            .count_documents(doc! { "departed_at": { "$gte": hour }, "services": "installation" })
+            .await?,
+        recycling_shipped_last_hour: packages
+            .count_documents(doc! { "departed_at": { "$gte": hour }, "services": "recycling" })
+            .await?,
         departure_interval_secs: dock.settings.departure_after.as_secs(),
     }))
 }

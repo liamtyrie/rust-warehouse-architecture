@@ -1,3 +1,4 @@
+use common_events::orders::{DeliveryService, LineServices};
 use common_events::packing::Carrier;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
@@ -5,9 +6,8 @@ use serde::{Deserialize, Serialize};
 /// The dock door each carrier's trailers load at.
 pub fn door(carrier: Carrier) -> &'static str {
     match carrier {
-        Carrier::Postal => "DOOR-01",
-        Carrier::Parcel => "DOOR-02",
-        Carrier::Freight => "DOOR-03",
+        Carrier::Amazon => "DOOR-01",
+        Carrier::TwoPerson => "DOOR-02",
     }
 }
 
@@ -67,6 +67,36 @@ pub struct LoadedPackage {
     pub status: PackageStatus,
     pub loaded_at: DateTime,
     pub departed_at: Option<DateTime>,
+    /// The products in it.
+    #[serde(default)]
+    pub skus: Vec<u64>,
+    /// What the two-person crew is to do on delivery, as the customer chose at checkout.
+    #[serde(default)]
+    pub services: Vec<DeliveryService>,
+}
+
+/// The delivery services an order's customer chose, kept from `OrderPlaced` (only for orders
+/// that chose any). `_id` is the order id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderServices {
+    #[serde(rename = "_id")]
+    pub order_id: String,
+    pub lines: Vec<LineServices>,
+}
+
+impl OrderServices {
+    /// The services for a package holding these products.
+    pub fn for_skus(&self, skus: &[u64]) -> Vec<DeliveryService> {
+        let mut services: Vec<DeliveryService> = self
+            .lines
+            .iter()
+            .filter(|l| skus.contains(&l.sku))
+            .flat_map(|l| l.services.iter().copied())
+            .collect();
+        services.sort();
+        services.dedup();
+        services
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

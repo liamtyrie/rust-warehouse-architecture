@@ -92,6 +92,8 @@ pub struct Item {
     pub weight_g: i64,
     pub temperature: Temperature,
     pub hazmat: bool,
+    /// Too big or heavy for one person: may use large-item-only locations.
+    pub large: bool,
 }
 
 impl From<&ProductReplica> for Item {
@@ -103,6 +105,10 @@ impl From<&ProductReplica> for Item {
             weight_g: i64::from(p.weight_g).max(1),
             temperature: p.temperature,
             hazmat: p.hazmat_class.is_some(),
+            large: common_events::packing::Carrier::needs_two_people(
+                p.dimensions.sorted_desc()[0],
+                i64::from(p.weight_g),
+            ),
         }
     }
 }
@@ -239,6 +245,7 @@ mod tests {
             hazmat_allowed: false,
             golden_zone: false,
             bay_max_weight_g: None,
+            large_items_only: false,
         })
     }
 
@@ -250,6 +257,7 @@ mod tests {
             weight_g,
             temperature: Temperature::Ambient,
             hazmat: false,
+            large: false,
         }
     }
 

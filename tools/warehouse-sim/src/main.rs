@@ -72,7 +72,7 @@ async fn run() -> Result<(), common_runtime::BoxError> {
             }
         });
     }
-    tasks.spawn(inbound::trucks(ctx.clone(), skus));
+    tasks.spawn(inbound::trucks(ctx.clone(), skus, popularity.large_items()));
     tasks.spawn(outbound::customers(ctx.clone(), popularity));
     for role in Role::ALL {
         for n in 1..=role.headcount(&most) {

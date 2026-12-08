@@ -43,6 +43,10 @@ per_hour = [
 ]
 lines = [1, 3]
 units_per_line = [1, 2]
+# Large appliances (fridge freezers, washing machines...) go with the two-person delivery
+# partner. Share of them ordered with installation, and with the old one taken away to recycle.
+installation_rate = 0.6
+recycling_rate = 0.5
 
 # Who's working when. Workers finish the task in hand when their shift ends.
 [[shifts]]

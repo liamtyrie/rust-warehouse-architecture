@@ -27,6 +27,7 @@ import { shortId } from '@/lib/orders'
 import {
   cartonLabel,
   carrierLabel,
+  carrierRule,
   carrierTone,
   dimensions,
   fragileTone,
@@ -420,6 +421,7 @@ function record(done: PackJob) {
             <Printer /> {{ pack.isPending.value ? 'Printing…' : 'Packed — print labels' }}
           </Button>
           <span class="text-muted-foreground text-sm">Estimated total {{ weight(totalWeight) }}</span>
+          <span class="text-muted-foreground w-full text-xs">{{ carrierRule }}</span>
         </div>
       </CardContent>
     </Card>

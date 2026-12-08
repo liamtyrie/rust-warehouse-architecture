@@ -7,8 +7,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use common_events::catalog::LARGE_APPLIANCE;
 use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
-use common_events::orders::{OrderLine as EventLine, OrderPlaced};
+use common_events::orders::{DeliveryService, LineServices, OrderLine as EventLine, OrderPlaced};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
@@ -207,6 +208,9 @@ async fn summary(State(outbox): State<Outbox>) -> ApiResult<Summary> {
 struct LineRequest {
     sku: u64,
     quantity: u32,
+    /// `installation` and/or `recycling`: large appliances only.
+    #[serde(default)]
+    services: Vec<DeliveryService>,
 }
 
 #[derive(Deserialize)]
@@ -263,9 +267,15 @@ async fn place(State(outbox): State<Outbox>, Json(request): Json<PlaceRequest>) 
     .await
     {
         Ok(Ok(order)) => (StatusCode::CREATED, Json(OrderRow::from(order))).into_response(),
-        Ok(Err(unknown)) => error(
+        Ok(Err(Rejected::Unknown(unknown))) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("unknown sku(s): {unknown:?}"),
+        ),
+        Ok(Err(Rejected::NoServices(skus))) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "installation and recycling are only offered on large appliances, not sku(s) {skus:?}"
+            ),
         ),
         // Two identical checkouts raced; the other one won.
         Err(PlaceError::Duplicate) => {
@@ -290,24 +300,38 @@ impl<E: Into<ApiError>> From<E> for PlaceError {
     }
 }
 
-/// `Ok(Err(skus))` if some SKUs aren't in the catalog.
+/// Why an order was turned down.
+enum Rejected {
+    /// SKUs the catalog doesn't know.
+    Unknown(Vec<u64>),
+    /// Delivery services asked for on products that aren't large appliances.
+    NoServices(Vec<u64>),
+}
+
 async fn try_place(
     outbox: &Outbox,
     order_id: String,
     customer_id: Option<String>,
     requested: Vec<LineRequest>,
-) -> Result<Result<Order, Vec<u64>>, PlaceError> {
-    // One line per SKU, in the order first seen.
+) -> Result<Result<Order, Rejected>, PlaceError> {
+    // One line per SKU, in the order first seen; services asked for on any of its lines.
     let mut lines: Vec<(u64, u32)> = Vec::new();
+    let mut services: HashMap<u64, Vec<DeliveryService>> = HashMap::new();
     for line in requested {
         match lines.iter_mut().find(|(sku, _)| *sku == line.sku) {
             Some((_, quantity)) => *quantity += line.quantity,
             None => lines.push((line.sku, line.quantity)),
         }
+        if !line.services.is_empty() {
+            let chosen = services.entry(line.sku).or_default();
+            chosen.extend(line.services);
+            chosen.sort();
+            chosen.dedup();
+        }
     }
 
     let skus: Vec<i64> = lines.iter().map(|(sku, _)| *sku as i64).collect();
-    let names: HashMap<u64, String> = outbox
+    let products: HashMap<u64, ProductName> = outbox
         .database()
         .collection::<ProductName>("products")
         .find(doc! { "_id": { "$in": skus } })
@@ -315,7 +339,11 @@ async fn try_place(
         .try_collect::<Vec<_>>()
         .await?
         .into_iter()
-        .map(|p| (p.sku, p.name))
+        .map(|p| (p.sku, p))
+        .collect();
+    let names: HashMap<u64, String> = products
+        .iter()
+        .map(|(sku, p)| (*sku, p.name.clone()))
         .collect();
     let unknown: Vec<u64> = lines
         .iter()
@@ -323,7 +351,16 @@ async fn try_place(
         .filter(|sku| !names.contains_key(sku))
         .collect();
     if !unknown.is_empty() {
-        return Ok(Err(unknown));
+        return Ok(Err(Rejected::Unknown(unknown)));
+    }
+    let mut not_appliances: Vec<u64> = services
+        .keys()
+        .copied()
+        .filter(|sku| products[sku].category.as_deref() != Some(LARGE_APPLIANCE))
+        .collect();
+    if !not_appliances.is_empty() {
+        not_appliances.sort_unstable();
+        return Ok(Err(Rejected::NoServices(not_appliances)));
     }
 
     let placed_at = chrono::Utc::now();
@@ -341,6 +378,15 @@ async fn try_place(
             })
             .collect(),
         placed_at,
+        services: lines
+            .iter()
+            .filter_map(|(sku, _)| {
+                services.get(sku).map(|s| LineServices {
+                    sku: *sku,
+                    services: s.clone(),
+                })
+            })
+            .collect(),
     });
     let now = DateTime::from_millis(placed_at.timestamp_millis());
     let order = Order {
@@ -353,6 +399,7 @@ async fn try_place(
                 sku: *sku,
                 quantity: *quantity,
                 name: names[sku].clone(),
+                services: services.get(sku).cloned().unwrap_or_default(),
             })
             .collect(),
         placed_at: now,

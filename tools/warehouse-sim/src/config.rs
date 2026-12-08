@@ -79,6 +79,12 @@ pub struct OrderConfig {
     pub per_hour: Vec<f64>,
     pub lines: [u32; 2],
     pub units_per_line: [u32; 2],
+    /// Share of large appliances ordered with installation, and with the old one taken away
+    /// for recycling.
+    #[serde(default)]
+    pub installation_rate: f64,
+    #[serde(default)]
+    pub recycling_rate: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -252,11 +258,13 @@ impl SimConfig {
             }
         }
         for (name, x) in [
-            ("damage_rate", w.damage_rate),
-            ("short_pick_rate", w.short_pick_rate),
+            ("work.damage_rate", w.damage_rate),
+            ("work.short_pick_rate", w.short_pick_rate),
+            ("orders.installation_rate", self.orders.installation_rate),
+            ("orders.recycling_rate", self.orders.recycling_rate),
         ] {
             if !(0.0..=1.0).contains(&x) {
-                return Err(format!("work.{name} must be between 0 and 1"));
+                return Err(format!("{name} must be between 0 and 1"));
             }
         }
         if w.orders_per_pick_list == 0 {

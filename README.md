@@ -77,7 +77,7 @@ docs/                      diagrams
 | `inventory.stock-level-changed` | inventory | (none yet) |
 | `problem-solve.reported` | inbound-relay (receive), stow | problem solve |
 | `problem-solve.resolved` | problem solve | stow (restows) |
-| `orders.order-placed` | orders | inventory (allocation) |
+| `orders.order-placed` | orders | inventory (allocation), shipping (delivery services) |
 | `inventory.order-allocations` | inventory | orders, picking |
 | `picking.item-picked` | picking | inventory (stock out, reservation released), stow (bin space freed) |
 | `picking.order-progress` | picking | orders, packing (picked orders join the pack queue) |
@@ -182,9 +182,11 @@ The simulator models no real shelves: when a picker shorts, the missing units ar
 When an order's last unit is picked, `OrderPicked` lists what's in each of its totes, and `pack-service` queues the order. A packer claims the next order (`POST /api/pack-jobs/claim`), brings its totes to the bench and scans each one (the Pack station rejects a tote that isn't this order's). Pack recommends the cartons, using its own copy of the catalog:
 
 - **Cartonization** is first-fit decreasing. Units go in largest first, each into the first package that can take it, moving that package up to a bigger carton if needed, or else into a new package in the smallest carton that fits. A carton fits when every unit fits inside it in some orientation, the units fill at most 80% of its volume, and the total stays under its weight limit (23 kg, a one-person lift). Cartons run from a padded envelope (never for fragile items) through boxes A to E. Anything too big or heavy for box E ships in its own container (SIOC), one per package.
-- **Labels.** Each package gets a carrier: postal (envelopes and small boxes up to 2 kg, no hazmat), parcel, or freight (SIOC items over 23 kg or over 1 m long). It also gets a tracking number in that carrier's format. Packages with fragile items are marked for padding, and those with dangerous goods for a hazmat label.
+- **Labels.** As at Amazon, nearly every package goes with **Amazon Logistics**, the company's own delivery network: every box, and any item in its own container that one driver can carry. Tracking numbers start `TBA`. Items over 23 kg or longer than 1 m (fridge freezers, washing machines, garden benches) go to a **two-person large-item partner** (the role SBL plays in the UK). Its crews deliver to the room of choice. Their tracking numbers start `TP`. Packages with fragile items are marked for padding, and those with dangerous goods for a hazmat label.
 
-`POST /api/pack-jobs/{order}/pack` stores the packages and publishes `OrderPacked` in one transaction. `ship-service` then loads each package onto the trailer at its carrier's door (one loading trailer per carrier, enforced by a unique index; the first package after a departure opens a new one). A trailer leaves when it's full (`TRAILER_CAPACITY`, default 150 packages), when it has been at the door for `TRAILER_DEPARTURE_SECS` (default 300), or when someone dispatches it from the Shipping page. When an order's last package leaves, `OrderShipped` goes out with every package's trailer, and the order is `shipped`. Every load onto a trailer updates that trailer's document, so concurrent loads conflict and are retried. Counts stay exact, and a trailer never goes over capacity.
+**Installation and recycling.** Large appliances (catalog category `large_appliance`) can be ordered with the crew **installing** the new one and **taking the old one away for recycling**, as UK WEEE rules require retailers to offer. The customer chooses at checkout: `"services": ["installation", "recycling"]` on an order line. order-service refuses services on anything that isn't a large appliance (`422`). `OrderPlaced` carries the choices. ship-service keeps them and marks each large item's package with what the crew is to do at the address, so the Shipping page shows each partner trailer's installs and collections.
+
+`POST /api/pack-jobs/{order}/pack` stores the packages and publishes `OrderPacked` in one transaction. `ship-service` then loads each package onto the trailer at its carrier's door: `DOOR-01` for Amazon Logistics and `DOOR-02` for the two-person partner. A unique index keeps one loading trailer per carrier, and the first package after a departure opens a new one. A trailer leaves when it's full (`TRAILER_CAPACITY`, default 150 packages for Amazon; `TWO_PERSON_CAPACITY`, default 26 large items for the partner), when it has been at the door for `TRAILER_DEPARTURE_SECS` (default 300), or when someone dispatches it from the Shipping page. When an order's last package leaves, `OrderShipped` goes out with every package's trailer, and the order is `shipped`. Every load onto a trailer updates that trailer's document, so concurrent loads conflict and are retried. Counts stay exact, and a trailer never goes over capacity.
 
 ```
 units in totes = units in packages, per SKU, for every packed order
@@ -388,7 +390,7 @@ How full the building is, from stow's point of view: bins in use, and volume and
 - **Tiles:** totals by status, orders placed per minute, and the oldest order still waiting for stock.
 - **Status tabs:** placed, backordered, allocated, picking, picked, packed, shipped.
 - **Expanding an order** shows its whole story:
-  - the lines ordered, with product names;
+  - the lines ordered, with product names, and any installation or recycling booked;
   - what was short, if it was backordered;
   - which bins each line was reserved in;
   - the picker and every tote it went into;
@@ -450,7 +452,7 @@ The **Pack station** is a packer's bench:
 The dock:
 
 - **Tiles:** packages and trailers at the doors, packed orders still waiting for a trailer, and orders, packages and trailers that left in the last hour.
-- **One card per dock door** (postal, parcel, freight) with the trailer loading there. Each card shows how full it is (packages out of capacity), its weight, and a countdown to when it leaves.
+- **One card per dock door** (Amazon Logistics, and the two-person large-item partner) with the trailer loading there. The partner's card also counts the installations and old-appliance collections booked on its trailer. Each card shows how full it is (packages out of capacity), its weight, and a countdown to when it leaves.
   - **Dispatch now** sends a trailer off early, for example when the carrier arrives.
   - A trailer also leaves by itself when it's full, or when its time at the door is up.
 - **Recent departures:** each trailer with its door, packages, weight and why it left (full, scheduled or dispatched). Click a trailer to see every package on it.
@@ -525,9 +527,10 @@ Stow only puts a product where all of these hold:
 - hazmat goes only into hazmat zones, and nothing else does;
 - the product fits the bin's dimensions in some orientation;
 - the bin's remaining volume and weight allow it, and so does its bay's weight limit;
-- single-SKU locations take only one product.
+- single-SKU locations take only one product;
+- locations kept for large items (`large_items_only`, such as the floor lanes for appliances) take only products over 23 kg or longer than 1 m, so random stow doesn't fill them with small things.
 
-A product that could never fit anywhere goes straight to the dead-letter topic with the reason. A product that fits somewhere but finds everything full is retried.
+Units that could never fit anywhere, or that find every suitable location full, go to Problem Solve.
 
 On start-up, stow-service reconciles its bins with the layout:
 

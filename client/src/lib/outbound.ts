@@ -1,15 +1,27 @@
-import type { Carrier, CartonCode, DepartureReason } from '@/api/types'
+import type { Carrier, CartonCode, DeliveryService, DepartureReason } from '@/api/types'
 
 export const carrierLabel: Record<Carrier, string> = {
-  postal: 'Postal',
-  parcel: 'Parcel',
-  freight: 'Freight',
+  amazon: 'Amazon Logistics',
+  two_person: 'Two-person delivery',
 }
 
 export const carrierTone: Record<Carrier, string> = {
-  postal: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
-  parcel: 'bg-orange-500/15 text-orange-600 dark:text-orange-400',
-  freight: 'bg-slate-500/20 text-slate-700 dark:text-slate-300',
+  amazon: 'bg-orange-500/15 text-orange-600 dark:text-orange-400',
+  two_person: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400',
+}
+
+/** How each carrier is chosen, for explanatory text. */
+export const carrierRule =
+  'Everything goes with Amazon Logistics except items over 23 kg or longer than 1 m, which go with the two-person delivery partner.'
+
+export const serviceLabel: Record<DeliveryService, string> = {
+  installation: 'Installation',
+  recycling: 'Recycling',
+}
+
+export const serviceTone: Record<DeliveryService, string> = {
+  installation: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-400',
+  recycling: 'bg-green-500/15 text-green-700 dark:text-green-400',
 }
 
 /** Cartons smallest first, for listing them in a stable order. */

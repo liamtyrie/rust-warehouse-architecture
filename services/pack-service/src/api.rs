@@ -64,9 +64,9 @@ fn package_id() -> String {
 /// The label's tracking number, in the carrier's style.
 fn tracking_number(carrier: Carrier) -> String {
     match carrier {
-        Carrier::Postal => format!("PO{}GB", random_digits(9)),
-        Carrier::Parcel => format!("PX{}", random_digits(12)),
-        Carrier::Freight => format!("FR{}", random_digits(10)),
+        // Amazon Logistics' own "TBA" numbers.
+        Carrier::Amazon => format!("TBA{}", random_digits(12)),
+        Carrier::TwoPerson => format!("TP{}", random_digits(10)),
     }
 }
 

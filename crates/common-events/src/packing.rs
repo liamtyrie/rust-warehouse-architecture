@@ -6,26 +6,36 @@ use serde::{Deserialize, Serialize};
 use crate::{topics, DomainEvent};
 
 /// Who takes a package away. Chosen at pack, because the label printed there names it.
+///
+/// As at Amazon, almost everything goes through the company's own delivery network. Items too
+/// big or heavy for one driver go to a specialist large-item partner, whose two-person crews
+/// deliver them to the room of choice and can install them and take the old one away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Carrier {
-    /// Small and light: envelopes and small boxes up to 2 kg, no dangerous goods.
-    Postal,
-    /// Everything else up to a one-person lift.
-    Parcel,
-    /// Heavy or oversized.
-    Freight,
+    /// Amazon Logistics: anything a single driver can carry, from envelopes to 23 kg boxes.
+    /// (Labels printed before the change named the old postal and parcel carriers.)
+    #[serde(alias = "postal", alias = "parcel")]
+    Amazon,
+    /// The large-item partner's two-person crews: items over 23 kg or longer than 1 m.
+    #[serde(alias = "freight")]
+    TwoPerson,
 }
 
 impl Carrier {
-    pub const ALL: [Carrier; 3] = [Carrier::Postal, Carrier::Parcel, Carrier::Freight];
+    pub const ALL: [Carrier; 2] = [Carrier::Amazon, Carrier::TwoPerson];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Carrier::Postal => "postal",
-            Carrier::Parcel => "parcel",
-            Carrier::Freight => "freight",
+            Carrier::Amazon => "amazon",
+            Carrier::TwoPerson => "two_person",
         }
+    }
+
+    /// A single driver can't take this on their own: heavier than a one-person lift, or too
+    /// long for a van shelf.
+    pub fn needs_two_people(longest_side_mm: i64, weight_g: i64) -> bool {
+        weight_g > 23_000 || longest_side_mm > 1_000
     }
 }
 

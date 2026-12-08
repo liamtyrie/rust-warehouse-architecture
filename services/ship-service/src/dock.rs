@@ -19,15 +19,19 @@ use mongodb::bson::{doc, to_bson, DateTime};
 use mongodb::options::ReturnDocument;
 use mongodb::Collection;
 
+use common_events::packing::Carrier;
+
 use crate::model::{
-    door, DepartureReason, LoadedPackage, PackageStatus, Shipment, ShipmentStatus, Trailer,
-    TrailerStatus,
+    door, DepartureReason, LoadedPackage, OrderServices, PackageStatus, Shipment, ShipmentStatus,
+    Trailer, TrailerStatus,
 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
-    /// Packages per trailer; a full trailer leaves at once.
+    /// Packages per Amazon Logistics trailer; a full trailer leaves at once.
     pub capacity: u32,
+    /// Large items per trailer to the two-person partner's hub.
+    pub two_person_capacity: u32,
     /// How long a trailer waits at the door before it leaves anyway.
     pub departure_after: Duration,
 }
@@ -39,6 +43,16 @@ pub struct Dock {
     pub trailers: Collection<Trailer>,
     pub packages: Collection<LoadedPackage>,
     pub shipments: Collection<Shipment>,
+    pub order_services: Collection<OrderServices>,
+}
+
+impl Settings {
+    pub fn capacity_for(&self, carrier: Carrier) -> u32 {
+        match carrier {
+            Carrier::Amazon => self.capacity,
+            Carrier::TwoPerson => self.two_person_capacity,
+        }
+    }
 }
 
 fn bson_error(e: mongodb::bson::ser::Error) -> OutboxError {
@@ -57,6 +71,7 @@ impl Dock {
             trailers: db.collection("trailers"),
             packages: db.collection("packages"),
             shipments: db.collection("shipments"),
+            order_services: db.collection("order_services"),
             settings,
             outbox,
         }
@@ -91,8 +106,14 @@ impl Dock {
             })
             .session(uow.session())
             .await?;
+        let services = self
+            .order_services
+            .find_one(doc! { "_id": &packed.order_id })
+            .session(uow.session())
+            .await?;
         for package in &packed.packages {
-            self.load_package(uow, &packed.order_id, package).await?;
+            self.load_package(uow, &packed.order_id, package, services.as_ref())
+                .await?;
         }
         Ok(true)
     }
@@ -102,6 +123,7 @@ impl Dock {
         uow: &mut UnitOfWork,
         order_id: &str,
         package: &Package,
+        services: Option<&OrderServices>,
     ) -> Result<(), OutboxError> {
         let carrier = to_bson(&package.carrier).map_err(bson_error)?;
         let weight = i64::from(package.weight_g);
@@ -126,7 +148,7 @@ impl Dock {
                     door: door(package.carrier).to_string(),
                     status: TrailerStatus::Loading,
                     packages: 1,
-                    capacity: self.settings.capacity,
+                    capacity: self.settings.capacity_for(package.carrier),
                     weight_g: weight,
                     opened_at: now,
                     departs_at: DateTime::from_millis(
@@ -160,6 +182,10 @@ impl Dock {
                 status: PackageStatus::Loaded,
                 loaded_at: now,
                 departed_at: None,
+                skus: package.items.iter().map(|i| i.sku).collect(),
+                services: services
+                    .map(|s| s.for_skus(&package.items.iter().map(|i| i.sku).collect::<Vec<_>>()))
+                    .unwrap_or_default(),
             })
             .session(uow.session())
             .await?;

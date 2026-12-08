@@ -6,6 +6,10 @@
 //! in some orientation, their volume fills at most `FILL` of it (packing is never perfect), and
 //! the total stays under the carton's weight limit. Units too big or heavy for any carton ship
 //! in their own container ("SIOC"), one per package.
+//!
+//! Every box goes with Amazon Logistics. So do items in their own container that one driver
+//! can carry; anything heavier than a one-person lift or longer than a metre goes to the
+//! two-person large-item partner.
 
 use std::collections::BTreeMap;
 
@@ -15,10 +19,6 @@ use common_events::packing::Carrier;
 const FILL: f64 = 0.8;
 /// A one-person lift.
 pub const MAX_BOX_WEIGHT_G: i64 = 23_000;
-/// Postal takes small boxes and envelopes up to this.
-const POSTAL_MAX_G: i64 = 2_000;
-/// Freight takes anything longer than this, or heavier than a one-person lift.
-const FREIGHT_LENGTH_MM: i64 = 1_000;
 
 pub struct Carton {
     pub code: &'static str,
@@ -149,15 +149,6 @@ impl Load {
     }
 }
 
-fn box_carrier(carton: &Carton, weight_g: i64, hazmat: bool) -> Carrier {
-    let small = carton.envelope || carton.code == "A" || carton.code == "B";
-    if small && !hazmat && weight_g <= POSTAL_MAX_G {
-        Carrier::Postal
-    } else {
-        Carrier::Parcel
-    }
-}
-
 /// Plan the packages for these units.
 pub fn plan(mut units: Vec<Unit>) -> Vec<Planned> {
     units.sort_by(|a, b| b.volume().cmp(&a.volume()).then(a.sku.cmp(&b.sku)));
@@ -166,7 +157,6 @@ pub fn plan(mut units: Vec<Unit>) -> Vec<Planned> {
     for unit in units {
         let alone = Load::default().with(&unit);
         let Some(carton) = alone.smallest_carton() else {
-            let freight = unit.weight_g > MAX_BOX_WEIGHT_G || unit.sides_mm[0] > FREIGHT_LENGTH_MM;
             own.push(Planned {
                 carton: SIOC,
                 sides_mm: unit.sides_mm,
@@ -174,10 +164,10 @@ pub fn plan(mut units: Vec<Unit>) -> Vec<Planned> {
                 items: alone.items,
                 fragile: unit.fragile,
                 hazmat: unit.hazmat,
-                carrier: if freight {
-                    Carrier::Freight
+                carrier: if Carrier::needs_two_people(unit.sides_mm[0], unit.weight_g) {
+                    Carrier::TwoPerson
                 } else {
-                    Carrier::Parcel
+                    Carrier::Amazon
                 },
             });
             continue;
@@ -201,7 +191,7 @@ pub fn plan(mut units: Vec<Unit>) -> Vec<Planned> {
                 carton: carton.code,
                 sides_mm: carton.sides_mm,
                 weight_g,
-                carrier: box_carrier(carton, weight_g, load.hazmat),
+                carrier: Carrier::Amazon,
                 items: load.items,
                 fragile: load.fragile,
                 hazmat: load.hazmat,
@@ -226,12 +216,12 @@ mod tests {
     }
 
     #[test]
-    fn a_small_light_item_goes_in_an_envelope_by_post() {
+    fn a_small_light_item_goes_in_an_envelope_with_amazon() {
         let p = plan(vec![unit(1, [200, 150, 20], 100)]);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].carton, "ENV");
         assert_eq!(p[0].weight_g, 130);
-        assert_eq!(p[0].carrier, Carrier::Postal);
+        assert_eq!(p[0].carrier, Carrier::Amazon);
     }
 
     #[test]
@@ -264,24 +254,31 @@ mod tests {
     }
 
     #[test]
-    fn oversized_items_ship_in_their_own_container_by_freight() {
+    fn oversized_items_ship_in_their_own_container_with_the_two_person_crew() {
         let p = plan(vec![
             unit(1, [1300, 570, 290], 14_000),
             unit(2, [200, 150, 20], 100),
         ]);
         assert_eq!(p.len(), 2);
         let sioc = p.iter().find(|b| b.carton == SIOC).unwrap();
-        assert_eq!(sioc.carrier, Carrier::Freight);
+        assert_eq!(sioc.carrier, Carrier::TwoPerson);
         assert_eq!(sioc.sides_mm, [1300, 570, 290]);
+        let boxed = p.iter().find(|b| b.carton != SIOC).unwrap();
+        assert_eq!(boxed.carrier, Carrier::Amazon);
     }
 
     #[test]
-    fn hazmat_never_goes_by_post() {
-        let p = plan(vec![Unit {
-            hazmat: true,
-            ..unit(1, [200, 150, 20], 100)
-        }]);
-        assert_eq!(p[0].carrier, Carrier::Parcel);
-        assert!(p[0].hazmat);
+    fn a_washing_machine_needs_two_people() {
+        let p = plan(vec![unit(1, [850, 600, 600], 70_000)]);
+        assert_eq!(p[0].carton, SIOC);
+        assert_eq!(p[0].carrier, Carrier::TwoPerson);
+    }
+
+    #[test]
+    fn an_item_in_its_own_box_that_one_driver_can_carry_stays_with_amazon() {
+        // Too big for carton E, but light and under a metre long.
+        let p = plan(vec![unit(1, [900, 700, 300], 8_000)]);
+        assert_eq!(p[0].carton, SIOC);
+        assert_eq!(p[0].carrier, Carrier::Amazon);
     }
 }

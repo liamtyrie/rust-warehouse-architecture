@@ -17,6 +17,7 @@ import {
   cartonLabel,
   cartons,
   carrierLabel,
+  carrierRule,
   carrierTone,
   dimensions,
   fragileTone,
@@ -204,6 +205,7 @@ const age = (iso: string | null) => (iso ? duration(Math.max(0, (now.value - new
       <CardTitle>Recently packed</CardTitle>
       <CardDescription>
         Each package gets a carrier and a tracking number on its label, then goes to its carrier's trailer.
+        {{ carrierRule }}
       </CardDescription>
     </CardHeader>
     <CardContent>

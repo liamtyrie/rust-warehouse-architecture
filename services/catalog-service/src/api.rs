@@ -34,6 +34,7 @@ struct ProductRow {
     temperature: Temperature,
     hazmat_class: Option<String>,
     fragile: bool,
+    category: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -79,6 +80,7 @@ async fn products(
                 temperature: p.temperature,
                 hazmat_class: p.hazmat_class,
                 fragile: p.fragile,
+                category: p.category,
             })
             .collect(),
     }))

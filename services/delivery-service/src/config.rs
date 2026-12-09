@@ -12,7 +12,28 @@ pub struct DeliveryConfig {
     pub depot: Depot,
     pub vans: Vans,
     pub timing: Timing,
+    #[serde(default)]
+    pub overflow: Overflow,
     pub areas: Vec<Area>,
+}
+
+/// What happens to stops that don't fit their area's van.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Overflow {
+    /// How many of the nearest other vans are offered them.
+    pub neighbours: usize,
+    /// Extra vans for whatever's still left, named `ADHOC-01`...
+    pub adhoc_vans: usize,
+}
+
+impl Default for Overflow {
+    fn default() -> Self {
+        Self {
+            neighbours: 2,
+            adhoc_vans: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,11 +52,17 @@ pub struct Vans {
     pub fill: f64,
     pub max_weight_kg: f64,
     pub max_stops: usize,
+    /// The longest day a crew works: driving there and back plus time at each door.
+    pub max_route_hours: f64,
 }
 
 impl Vans {
     pub fn usable_m3(&self) -> f64 {
         self.volume_m3 * self.fill
+    }
+
+    pub fn max_route_mins(&self) -> f64 {
+        self.max_route_hours * 60.0
     }
 }
 
@@ -77,6 +104,17 @@ pub struct District {
     pub radius_km: f64,
 }
 
+impl Area {
+    /// The middle of its districts.
+    pub fn centre(&self) -> crate::planner::Point {
+        let n = self.districts.len().max(1) as f64;
+        crate::planner::Point {
+            lat: self.districts.iter().map(|d| d.lat).sum::<f64>() / n,
+            lon: self.districts.iter().map(|d| d.lon).sum::<f64>() / n,
+        }
+    }
+}
+
 fn one() -> f64 {
     1.0
 }
@@ -111,7 +149,7 @@ impl DeliveryConfig {
             }
         }
         let v = &self.vans;
-        if v.usable_m3() <= 0.0 || v.max_weight_kg <= 0.0 || v.max_stops == 0 {
+        if v.usable_m3() <= 0.0 || v.max_weight_kg <= 0.0 || v.max_stops == 0 || v.max_route_hours <= 0.0 {
             return Err("van capacity must be positive".into());
         }
         if self.timing.speed_kmh <= 0.0 || self.timing.road_factor < 1.0 {
@@ -121,6 +159,13 @@ impl DeliveryConfig {
     }
 
     /// The area and district a postcode district belongs to.
+    /// The ad hoc vans' names.
+    pub fn adhoc_vans(&self) -> Vec<String> {
+        (1..=self.overflow.adhoc_vans)
+            .map(|n| format!("ADHOC-{n:02}"))
+            .collect()
+    }
+
     pub fn locate(&self, district: &str) -> Option<(&Area, &District)> {
         self.areas.iter().find_map(|area| {
             area.districts

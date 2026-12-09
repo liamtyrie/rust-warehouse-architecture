@@ -7,6 +7,8 @@
 //! station works alongside the simulated staff.
 //!
 //! Usage: `warehouse-sim [CONFIG]` (default `config/warehouse-sim.toml`, or `SIM_CONFIG`).
+//! `warehouse-sim restock [CONFIG]` stocks an empty building straight into bins, each product
+//! between its reorder level and its target, and exits.
 //! See the config file for the settings and their environment overrides.
 
 mod config;
@@ -15,6 +17,7 @@ mod inbound;
 mod outbound;
 mod sim;
 mod stow;
+mod supply;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -37,14 +40,24 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<(), common_runtime::BoxError> {
-    let path: PathBuf = std::env::args()
-        .nth(1)
+    let mut args = std::env::args().skip(1).peekable();
+    let restock = args.peek().map(String::as_str) == Some("restock");
+    if restock {
+        args.next();
+    }
+    let path: PathBuf = args
+        .next()
         .or_else(|| std::env::var("SIM_CONFIG").ok())
         .unwrap_or_else(|| "config/warehouse-sim.toml".into())
         .into();
     let config = SimConfig::load(&path)?;
-    let skus = inbound::load_manifest(&config.inbound.manifest)?;
-    let popularity = Popularity::load(&config.orders.catalog)?;
+    let popularity = Arc::new(Popularity::load(&config.orders.catalog, &config.orders)?);
+    if restock {
+        let api = Api::new()?;
+        let i = &config.inbound;
+        supply::restock(&api, &config.apis.stow, &popularity, i.reorder_days, i.target_days).await?;
+        return Ok(());
+    }
     let areas = match &config.delivery {
         Some(d) => Some(Arc::new(delivery::Areas::load(&d.config)?)),
         None => None,
@@ -56,6 +69,7 @@ async fn run() -> Result<(), common_runtime::BoxError> {
         clock: Clock::new(config.clock.speed, start, stop.clone()),
         api: Api::new()?,
         stats: Stats::default(),
+        pipeline: supply::Pipeline::default(),
         config,
     });
 
@@ -65,7 +79,7 @@ async fn run() -> Result<(), common_runtime::BoxError> {
         speed = ctx.clock.speed(),
         starts = ctx.clock.label(),
         hours = ctx.config.clock.hours,
-        products_inbound = skus.len(),
+        products = popularity.demand().len(),
         vans = areas.as_ref().map_or(0, |a| a.vans.len()),
         "Opening the building"
     );
@@ -80,7 +94,7 @@ async fn run() -> Result<(), common_runtime::BoxError> {
             }
         });
     }
-    tasks.spawn(inbound::trucks(ctx.clone(), skus, popularity.large_items()));
+    tasks.spawn(inbound::trucks(ctx.clone(), popularity.clone()));
     tasks.spawn(outbound::customers(ctx.clone(), popularity, areas.clone()));
     if let Some(areas) = &areas {
         tasks.spawn(delivery::linehaul_driver(ctx.clone()));

@@ -7,5 +7,7 @@ edition = "2021"
 clap = { workspace = true }
 common-events = { workspace = true }
 common-kafka = { workspace = true }
+common-outbox = { workspace = true }
+mongodb = { workspace = true }
 rdkafka = { workspace = true }
 tokio = { workspace = true }

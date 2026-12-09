@@ -78,6 +78,8 @@ pub fn position(district: &District, postcode: &str) -> Point {
 #[derive(Debug, Clone, Serialize)]
 pub struct PlannedStop {
     pub address: Address,
+    /// The area the address is in (another van's, when this van took its overflow).
+    pub area: String,
     pub point: Point,
     pub orders: Vec<String>,
     pub packages: Vec<String>,
@@ -127,10 +129,13 @@ pub struct Plan {
 
 struct Draft {
     address: Address,
+    /// The area the address is in.
+    area: String,
     point: Point,
     parcels: Vec<ParcelIn>,
     volume_m3: f64,
     weight_kg: f64,
+    service_mins: f64,
     oldest: i64,
 }
 
@@ -144,7 +149,82 @@ fn stop_key(a: &Address) -> String {
     )
 }
 
+/// Minutes at the door for these parcels: carrying in, plus fitting and taking the old one.
+fn door_mins(config: &DeliveryConfig, parcels: &[ParcelIn]) -> f64 {
+    let t = &config.timing;
+    t.stop_mins
+        + parcels
+            .iter()
+            .flat_map(|p| &p.services)
+            .map(|s| match s {
+                DeliveryService::Installation => t.install_mins,
+                DeliveryService::Recycling => t.recycle_mins,
+            })
+            .sum::<f64>()
+}
+
+/// A van being loaded.
+struct Load<'a> {
+    van: String,
+    /// Its own area's name, or "Ad hoc".
+    area: String,
+    stops: Vec<Draft>,
+    config: &'a DeliveryConfig,
+}
+
+impl Load<'_> {
+    /// Would the van still be within its limits with `extra` on board: volume, weight, stops,
+    /// and the length of its day (the route there and back, plus time at each door)?
+    fn fits(&self, extra: &Draft) -> bool {
+        let v = &self.config.vans;
+        let volume: f64 = self.stops.iter().map(|d| d.volume_m3).sum::<f64>() + extra.volume_m3;
+        let weight: f64 = self.stops.iter().map(|d| d.weight_kg).sum::<f64>() + extra.weight_kg;
+        if self.stops.len() + 1 > v.max_stops || volume > v.usable_m3() || weight > v.max_weight_kg {
+            return false;
+        }
+        let mut points: Vec<Point> = self.stops.iter().map(|d| d.point).collect();
+        points.push(extra.point);
+        let door: f64 = self.stops.iter().map(|d| d.service_mins).sum::<f64>() + extra.service_mins;
+        door + drive_mins(self.config, &points) <= v.max_route_mins()
+    }
+
+    /// Load each candidate that fits, in order; the rest come back.
+    fn fill(&mut self, candidates: Vec<Draft>) -> Vec<Draft> {
+        let mut rejected = Vec::new();
+        for d in candidates {
+            if self.fits(&d) {
+                self.stops.push(d);
+            } else {
+                rejected.push(d);
+            }
+        }
+        rejected
+    }
+}
+
+/// Driving time for the best round trip through these points from the hub.
+fn drive_mins(config: &DeliveryConfig, points: &[Point]) -> f64 {
+    let depot = Point {
+        lat: config.depot.lat,
+        lon: config.depot.lon,
+    };
+    let order = order_stops(depot, points);
+    let mut at = depot;
+    let mut km = 0.0;
+    for i in order {
+        km += haversine_km(at, points[i]);
+        at = points[i];
+    }
+    km += haversine_km(at, depot);
+    km * config.timing.road_factor / config.timing.speed_kmh * 60.0
+}
+
 /// Plan a route for every van that's free (not in `busy`) and has parcels waiting.
+///
+/// Each area's van takes its own stops, oldest first, while they fit. What doesn't fit is
+/// offered, oldest first, to the nearest other vans with room (`overflow.neighbours` of them),
+/// then loaded onto ad hoc vans (`overflow.adhoc_vans`), each starting from the oldest stop
+/// left and taking the nearest ones to it. Anything still left waits at the hub.
 pub fn plan(config: &DeliveryConfig, parcels: Vec<ParcelIn>, busy: &HashSet<String>) -> Plan {
     let mut out = Plan::default();
     // Per van: stops keyed by address, in first-seen order.
@@ -161,10 +241,12 @@ pub fn plan(config: &DeliveryConfig, parcels: Vec<ParcelIn>, busy: &HashSet<Stri
             None => {
                 stops.push(Draft {
                     address: parcel.address.clone(),
+                    area: area.name.clone(),
                     point: position(district, &parcel.address.postcode),
                     parcels: Vec::new(),
                     volume_m3: 0.0,
                     weight_kg: 0.0,
+                    service_mins: 0.0,
                     oldest: i64::MAX,
                 });
                 stops.len() - 1
@@ -175,36 +257,95 @@ pub fn plan(config: &DeliveryConfig, parcels: Vec<ParcelIn>, busy: &HashSet<Stri
         d.weight_kg += parcel.weight_kg;
         d.oldest = d.oldest.min(parcel.waiting_since);
         d.parcels.push(parcel);
+        d.service_mins = door_mins(config, &d.parcels);
     }
 
-    let vans = &config.vans;
+    // 1. Each free van takes its own area's stops, oldest first.
+    let mut loads: Vec<(Point, Load)> = Vec::new();
+    let mut overflow: Vec<Draft> = Vec::new();
     for area in &config.areas {
-        let Some(mut stops) = drafts.remove(area.van.as_str()) else {
-            continue;
-        };
+        let mut stops = drafts.remove(area.van.as_str()).unwrap_or_default();
         if busy.contains(&area.van) {
             hold(&mut out, stops, HoldReason::VanBusy);
             continue;
         }
         stops.sort_by_key(|d| d.oldest);
-        let (mut volume, mut weight) = (0.0, 0.0);
-        let mut taken = Vec::new();
-        for d in stops {
-            if d.volume_m3 > vans.usable_m3() || d.weight_kg > vans.max_weight_kg {
-                hold(&mut out, vec![d], HoldReason::TooBig);
-            } else if taken.len() < vans.max_stops
-                && volume + d.volume_m3 <= vans.usable_m3()
-                && weight + d.weight_kg <= vans.max_weight_kg
-            {
-                volume += d.volume_m3;
-                weight += d.weight_kg;
-                taken.push(d);
-            } else {
-                hold(&mut out, vec![d], HoldReason::VanFull);
-            }
+        let mut load = Load {
+            van: area.van.clone(),
+            area: area.name.clone(),
+            stops: Vec::new(),
+            config,
+        };
+        overflow.extend(load.fill(stops));
+        loads.push((area.centre(), load));
+    }
+
+    // 2. Too big for any van: nothing more to try.
+    let empty = Load {
+        van: String::new(),
+        area: String::new(),
+        stops: Vec::new(),
+        config,
+    };
+    let (too_big, mut overflow): (Vec<Draft>, Vec<Draft>) =
+        overflow.into_iter().partition(|d| !empty.fits(d));
+    hold(&mut out, too_big, HoldReason::TooBig);
+
+    // 3. The nearest vans with room take what they can.
+    overflow.sort_by_key(|d| d.oldest);
+    let mut left = Vec::new();
+    for d in overflow {
+        let home = config
+            .areas
+            .iter()
+            .find(|a| a.name == d.area)
+            .map(|a| a.centre())
+            .unwrap_or(d.point);
+        let mut nearest: Vec<usize> = (0..loads.len())
+            .filter(|&i| loads[i].1.area != d.area)
+            .collect();
+        nearest.sort_by(|&a, &b| {
+            haversine_km(home, loads[a].0).total_cmp(&haversine_km(home, loads[b].0))
+        });
+        match nearest
+            .into_iter()
+            .take(config.overflow.neighbours)
+            .find(|&i| loads[i].1.fits(&d))
+        {
+            Some(i) => loads[i].1.stops.push(d),
+            None => left.push(d),
         }
-        if !taken.is_empty() {
-            out.routes.push(route(config, &area.van, &area.name, taken));
+    }
+
+    // 4. Ad hoc vans: each starts from the oldest stop left and takes the nearest that fit.
+    for van in config.adhoc_vans() {
+        if left.is_empty() {
+            break;
+        }
+        if busy.contains(&van) {
+            continue;
+        }
+        let seed = left.remove(0);
+        let from = seed.point;
+        let mut load = Load {
+            van,
+            area: "Ad hoc".into(),
+            stops: vec![seed],
+            config,
+        };
+        left.sort_by(|a, b| {
+            haversine_km(from, a.point).total_cmp(&haversine_km(from, b.point))
+        });
+        left = load.fill(left);
+        left.sort_by_key(|d| d.oldest);
+        loads.push((from, load));
+    }
+    hold(&mut out, left, HoldReason::VanFull);
+
+    for (_, load) in loads {
+        if !load.stops.is_empty() {
+            out.routes
+                .push(route(config, &load.van, &load.area, load.stops));
         }
     }
     out
@@ -240,19 +381,7 @@ fn route(config: &DeliveryConfig, van: &str, area: &str, drafts: Vec<Draft>) -> 
             .collect();
         services.sort();
         services.dedup();
-        let service_mins = t.stop_mins
-            + d.parcels
-                .iter()
-                .map(|p| {
-                    p.services
-                        .iter()
-                        .map(|s| match s {
-                            DeliveryService::Installation => t.install_mins,
-                            DeliveryService::Recycling => t.recycle_mins,
-                        })
-                        .sum::<f64>()
-                })
-                .sum::<f64>();
+        let service_mins = d.service_mins;
         let mut orders: Vec<String> = Vec::new();
         for p in &d.parcels {
             if !orders.contains(&p.order_id) {
@@ -261,6 +390,7 @@ fn route(config: &DeliveryConfig, van: &str, area: &str, drafts: Vec<Draft>) -> 
         }
         stops.push(PlannedStop {
             address: d.address,
+            area: d.area,
             point: d.point,
             orders,
             packages: d.parcels.iter().map(|p| p.package_id.clone()).collect(),
@@ -438,6 +568,8 @@ mod tests {
     fn a_full_van_takes_the_oldest_first() {
         let mut c = config();
         c.vans.max_stops = 3;
+        c.overflow.neighbours = 0;
+        c.overflow.adhoc_vans = 0;
         // Newest first, so taking the oldest means reordering.
         let parcels: Vec<ParcelIn> = (0..5)
             .map(|i| parcel(&i.to_string(), &format!("TS7 {i}AB"), "House", 100 - i))
@@ -462,6 +594,8 @@ mod tests {
     #[test]
     fn weight_and_volume_limit_a_van() {
         let mut c = config();
+        c.overflow.neighbours = 0;
+        c.overflow.adhoc_vans = 0;
         c.vans.max_weight_kg = 150.0; // two appliances
         let parcels: Vec<ParcelIn> = (0..3)
             .map(|i| parcel(&i.to_string(), &format!("DH1 {i}AB"), "House", i))
@@ -475,6 +609,63 @@ mod tests {
         let bulky = plan(&c, parcels, &HashSet::new());
         assert!(bulky.routes.is_empty());
         assert!(bulky.held.iter().all(|(_, r)| *r == HoldReason::TooBig));
+    }
+
+    #[test]
+    fn overflow_goes_to_the_nearest_van_with_room() {
+        let mut c = config();
+        c.vans.max_stops = 2;
+        c.overflow.adhoc_vans = 0;
+        // Three stops in Middlesbrough (VAN-01), the newest one won't fit.
+        let parcels = vec![
+            parcel("1", "TS5 1AA", "House", 1),
+            parcel("2", "TS5 2AA", "House", 2),
+            parcel("3", "TS5 3AA", "House", 3),
+        ];
+        let plan = plan(&c, parcels, &HashSet::new());
+        assert!(plan.held.is_empty(), "{:?}", plan.held);
+        let mbro = plan.routes.iter().find(|r| r.van == "VAN-01").unwrap();
+        assert_eq!(mbro.stops.len(), 2);
+        let other = plan.routes.iter().find(|r| r.van != "VAN-01").unwrap();
+        // A neighbouring area's van (Middlesbrough's nearest: Redcar & Cleveland or Stockton).
+        assert!(["VAN-02", "VAN-04"].contains(&other.van.as_str()), "{}", other.van);
+        assert_eq!(other.stops[0].packages, ["3"]);
+        assert_eq!(other.stops[0].area, "Middlesbrough");
+    }
+
+    #[test]
+    fn whats_still_left_goes_on_ad_hoc_vans() {
+        let mut c = config();
+        c.vans.max_stops = 1;
+        c.overflow.neighbours = 0;
+        c.overflow.adhoc_vans = 1;
+        let parcels: Vec<ParcelIn> = (0..4)
+            .map(|i| parcel(&i.to_string(), &format!("SR4 {i}AB"), "House", i))
+            .collect();
+        let plan = plan(&c, parcels, &HashSet::new());
+        let vans: Vec<&str> = plan.routes.iter().map(|r| r.van.as_str()).collect();
+        assert_eq!(vans, ["VAN-07", "ADHOC-01"]);
+        // The ad hoc van starts from the oldest left over (1) and holds one stop at most.
+        assert_eq!(plan.routes[1].area, "Ad hoc");
+        assert_eq!(plan.routes[1].stops[0].packages, ["1"]);
+        let held: Vec<&str> = plan.held.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(held, ["2", "3"]);
+    }
+
+    #[test]
+    fn a_crews_day_has_a_limit() {
+        let mut c = config();
+        c.overflow.neighbours = 0;
+        c.vans.max_route_hours = 4.0;
+        // Installs and recycling: 50 minutes a stop, plus the drive to Newcastle and back.
+        let parcels: Vec<ParcelIn> = (0..8)
+            .map(|i| parcel(&i.to_string(), &format!("NE3 {i}AB"), "House", i))
+            .collect();
+        let plan = plan(&c, parcels, &HashSet::new());
+        let route = &plan.routes[0];
+        assert!(route.planned_mins <= 240.0, "{}", route.planned_mins);
+        assert!(route.stops.len() < 8);
+        assert!(!plan.held.is_empty());
     }
 
     #[test]

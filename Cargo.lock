@@ -3111,6 +3111,8 @@ dependencies = [
  "clap",
  "common-events",
  "common-kafka",
+ "common-outbox",
+ "mongodb",
  "rdkafka",
  "tokio",
 ]

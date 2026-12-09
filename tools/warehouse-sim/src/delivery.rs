@@ -15,6 +15,14 @@ use crate::sim::{setback, vary, Ctx, Reply, Stats, DAY};
 #[derive(Deserialize)]
 struct AreasFile {
     areas: Vec<AreaEntry>,
+    #[serde(default)]
+    overflow: OverflowEntry,
+}
+
+#[derive(Deserialize, Default)]
+struct OverflowEntry {
+    #[serde(default)]
+    adhoc_vans: usize,
 }
 
 #[derive(Deserialize)]
@@ -51,7 +59,8 @@ const STREETS: [&str; 16] = [
 /// Letters UK postcodes use in the inward code.
 const INWARD_LETTERS: &[u8] = b"ABDEFGHJLNPQRSTUWXYZ";
 
-/// The delivery areas, as the simulation needs them: the vans, and where customers live.
+/// The delivery areas, as the simulation needs them: the vans (each area's, then the ad hoc
+/// ones), and where customers live.
 pub struct Areas {
     pub vans: Vec<String>,
     districts: Vec<(String, String)>,
@@ -73,8 +82,9 @@ impl Areas {
         if districts.is_empty() || total <= 0.0 {
             return Err(format!("{path}: no districts"));
         }
+        let adhoc = (1..=file.overflow.adhoc_vans).map(|n| format!("ADHOC-{n:02}"));
         Ok(Self {
-            vans: file.areas.into_iter().map(|a| a.van).collect(),
+            vans: file.areas.into_iter().map(|a| a.van).chain(adhoc).collect(),
             districts,
             cumulative,
         })

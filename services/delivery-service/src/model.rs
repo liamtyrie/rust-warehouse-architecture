@@ -134,6 +134,9 @@ pub struct Stop {
     /// 1, 2, 3...: the order the crew visits in, which customers see.
     pub seq: u32,
     pub address: Address,
+    /// The area the address is in: another van's when this van took its overflow.
+    #[serde(default)]
+    pub area: Option<String>,
     pub lat: f64,
     pub lon: f64,
     pub orders: Vec<String>,

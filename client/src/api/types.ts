@@ -911,6 +911,8 @@ export interface RouteStop {
   /** 1..N, the order Amazon planned. */
   seq: number
   address: Address
+  /** The area the address is in: another van's when this van took its overflow. */
+  area: string | null
   lat: number
   lon: number
   orders: string[]

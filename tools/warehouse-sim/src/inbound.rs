@@ -1,32 +1,14 @@
 //! Inbound: trucks arriving, unloaders, and receivers.
 
-use rand::seq::IndexedRandom;
+use std::sync::Arc;
+
 use rand::RngExt;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::outbound::Popularity;
 use crate::sim::{between, setback, vary, Ctx, Reply, Role, Stats};
-
-#[derive(Deserialize)]
-struct ManifestRow {
-    product_id: u64,
-}
-
-/// The products suppliers send, from the manifest CSV.
-pub fn load_manifest(path: &str) -> Result<Vec<u64>, String> {
-    let mut skus: Vec<u64> = csv::Reader::from_path(path)
-        .map_err(|e| format!("can't read {path}: {e}"))?
-        .deserialize::<ManifestRow>()
-        .map(|r| r.map(|r| r.product_id))
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("{path}: {e}"))?;
-    skus.sort_unstable();
-    skus.dedup();
-    if skus.is_empty() {
-        return Err(format!("no products in {path}"));
-    }
-    Ok(skus)
-}
+use crate::supply;
 
 /// Time until the next arrival of something that happens `per_hour` times an hour on average
 /// (a Poisson process), or `None` if it doesn't happen this hour.
@@ -62,31 +44,48 @@ struct Truck {
     cases: u32,
 }
 
-/// Suppliers' trucks, arriving through the day.
+/// Suppliers' trucks, arriving through the day with what's running low.
 ///
-/// Ordinary products come in cases; large items (appliances, furniture) come one per carton.
-pub async fn trucks(ctx: Ctx, skus: Vec<u64>, large: std::collections::HashSet<u64>) {
+/// At each arrival the products most in need of stock (shelf stock less reservations and
+/// backorders, plus what's already on its way) are ordered up to `inbound.target_days` of
+/// demand, in whole cases: each ordinary product has its own case size, and large items
+/// (appliances, furniture) come one per carton. No truck comes if nothing needs ordering.
+pub async fn trucks(ctx: Ctx, popularity: Arc<Popularity>) {
     let inbound = &ctx.config.inbound;
+    let [lo, hi] = inbound.units_per_case;
+    let case_size = |sku: u64| lo + (sku % u64::from(hi - lo + 1)) as u32;
     while until_next(&ctx, &inbound.trucks_per_hour).await {
-        let (shipment_id, cases) = {
-            let mut rng = rand::rng();
-            let on_board: Vec<u64> = skus
-                .sample(&mut rng, between(inbound.skus_per_truck) as usize)
-                .copied()
-                .collect();
-            let cases: Vec<_> = (0..between(inbound.cases_per_truck))
-                .map(|_| {
-                    let sku = on_board.choose(&mut rng).copied().unwrap_or(skus[0]);
-                    let quantity = if large.contains(&sku) {
-                        1
-                    } else {
-                        between(inbound.units_per_case)
-                    };
-                    json!({ "sku": sku, "quantity": quantity })
-                })
-                .collect();
-            (rng.random_range(1_000_000..10_000_000_u64), cases)
+        let available = match supply::available(&ctx.api, &ctx.config.apis.inventory).await {
+            Ok(a) => a,
+            Err(e) => {
+                tracing::warn!("Supplier couldn't see the stock levels: {e}");
+                continue;
+            }
         };
+        let lines = supply::order(
+            &popularity,
+            &available,
+            &ctx.pipeline.on_the_way(ctx.clock.now()),
+            inbound.reorder_days,
+            inbound.target_days,
+            between(inbound.skus_per_truck) as usize,
+            inbound.max_cases_per_truck,
+            case_size,
+        );
+        if lines.is_empty() {
+            continue;
+        }
+        let now = ctx.clock.now();
+        for &(sku, cases, per_case) in &lines {
+            ctx.pipeline.add(now, sku, cases * per_case);
+        }
+        let shipment_id = rand::rng().random_range(1_000_000..10_000_000_u64);
+        let cases: Vec<_> = lines
+            .iter()
+            .flat_map(|&(sku, cases, per_case)| {
+                (0..cases).map(move |_| json!({ "sku": sku, "quantity": per_case }))
+            })
+            .collect();
         let body = json!({
             "truck_id": format!("TRK-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase()),
             "shipment_id": shipment_id,

@@ -16,14 +16,24 @@ name = "Two-person delivery hub, Teesside"
 lat = 54.555
 lon = -1.280
 
-# Each van is a Luton box van with a crew of two.
+# Each van is a 3.5-tonne Luton box van with a crew of two, carrying appliances and furniture
+# too big for Amazon's own vans (wardrobes, beds, mattresses, sofas).
 [vans]
 volume_m3 = 20.0
-# Share of the box that can actually be filled with appliances.
+# Share of the box that can actually be filled.
 fill = 0.8
+# Payload.
 max_weight_kg = 1200
-# A crew's day: each stop takes a while with installations.
-max_stops = 20
+max_stops = 30
+# The crew's day: driving there and back plus the time at every door.
+max_route_hours = 10
+
+# Stops that don't fit their area's van are offered (oldest first) to the nearest other vans
+# with room, then go on ad hoc vans (ADHOC-01...), each starting from the oldest stop left and
+# taking the nearest ones to it. Anything still left waits for the next plan, first in line.
+[overflow]
+neighbours = 2
+adhoc_vans = 2
 
 [timing]
 # Average speed on the road, and road distance per straight-line distance.

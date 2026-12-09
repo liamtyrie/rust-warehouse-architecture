@@ -27,6 +27,7 @@ pub fn routes(handler: StowHandler) -> Router {
         .route("/api/stow-totes/{trip_id}", get(one))
         .route("/api/stow-totes/{trip_id}/stow", post(stow))
         .route("/api/stowing/summary", get(summary))
+        .route("/api/opening-stock", post(opening_stock))
         .with_state(handler)
 }
 
@@ -292,6 +293,39 @@ struct StowerRequest {
 /// for its first units.
 ///
 /// - 201 new, 200 resumed, 204 nothing to stow, 503 a product's details haven't arrived yet.
+#[derive(Deserialize)]
+struct OpeningStockRequest {
+    sku: u64,
+    quantity: u32,
+}
+
+/// Opening stock for a new (or emptied) building, put straight into bins: up to 25 bins per
+/// call, so call again with what's left until `placed` is 0 or everything is in.
+async fn opening_stock(
+    State(handler): State<StowHandler>,
+    Json(request): Json<OpeningStockRequest>,
+) -> Response {
+    if request.quantity == 0 || request.quantity > 1_000_000 {
+        return error(StatusCode::BAD_REQUEST, "quantity must be 1 to 1000000");
+    }
+    let result = with_retries(|| async {
+        let mut uow = handler.outbox().begin().await?;
+        let placed = handler
+            .opening_stock(&mut uow, request.sku, request.quantity)
+            .await?;
+        uow.commit().await?;
+        Ok::<_, StowError>(placed)
+    })
+    .await;
+    match result {
+        Ok(placed) => Json(placed).into_response(),
+        Err(StowError::UnknownProduct(sku)) => {
+            error(StatusCode::UNPROCESSABLE_ENTITY, format!("unknown sku {sku}"))
+        }
+        Err(e) => ApiError::from(e.to_string()).into_response(),
+    }
+}
+
 async fn claim(State(handler): State<StowHandler>, Json(request): Json<StowerRequest>) -> Response {
     let stower_id = match valid_stower(&request.stower_id) {
         Ok(id) => id,

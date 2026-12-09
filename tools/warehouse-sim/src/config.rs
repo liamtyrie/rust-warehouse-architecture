@@ -85,14 +85,19 @@ impl Default for Apis {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InboundConfig {
-    /// CSV of `shipment_id,product_id,quantity`: the products suppliers send.
-    pub manifest: String,
-    /// Average truck arrivals in each hour of the day (24 values, from midnight).
+    /// Average supplier deliveries in each hour of the day (24 values, from midnight). A truck
+    /// only comes if something needs ordering.
     pub trucks_per_hour: Vec<f64>,
     /// Different products on one truck, `[min, max]`.
     pub skus_per_truck: [u32; 2],
-    pub cases_per_truck: [u32; 2],
+    pub max_cases_per_truck: u32,
+    /// Units in a case of an ordinary product, `[min, max]` (each product has its own size).
+    /// Large items come one per carton.
     pub units_per_case: [u32; 2],
+    /// Reorder a product when its stock, plus what's on its way, is below this many days of
+    /// demand; order it up to `target_days`.
+    pub reorder_days: f64,
+    pub target_days: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +109,10 @@ pub struct OrderConfig {
     pub per_hour: Vec<f64>,
     pub lines: [u32; 2],
     pub units_per_line: [u32; 2],
+    /// Large items (too big or heavy for one person) ordered a day, each on its own order:
+    /// what the two-person partner's vans deliver.
+    #[serde(default)]
+    pub large_items_per_day: f64,
     /// Share of large appliances ordered with installation, and with the old one taken away
     /// for recycling.
     #[serde(default)]
@@ -180,7 +189,7 @@ pub fn time_of_day(s: &str) -> Result<f64, String> {
 
 impl SimConfig {
     /// Read and check the file, then apply environment overrides: `SIM_SPEED`, `SIM_HOURS`,
-    /// `CATALOG_CSV`, `INBOUND_CSV`, `DELIVERY_CONFIG`, and each API's base URL (`INBOUND_API`,
+    /// `CATALOG_CSV`, `DELIVERY_CONFIG`, and each API's base URL (`INBOUND_API`,
     /// `STOW_API`, `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`,
     /// `DELIVERY_API`).
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -203,9 +212,6 @@ impl SimConfig {
         }
         if let Some(path) = var("CATALOG_CSV") {
             self.orders.catalog = path;
-        }
-        if let Some(path) = var("INBOUND_CSV") {
-            self.inbound.manifest = path;
         }
         for (name, url) in [
             ("INBOUND_API", &mut self.apis.inbound),
@@ -255,7 +261,6 @@ impl SimConfig {
         }
         for (name, [lo, hi]) in [
             ("inbound.skus_per_truck", self.inbound.skus_per_truck),
-            ("inbound.cases_per_truck", self.inbound.cases_per_truck),
             ("inbound.units_per_case", self.inbound.units_per_case),
             ("orders.lines", self.orders.lines),
             ("orders.units_per_line", self.orders.units_per_line),
@@ -308,6 +313,17 @@ impl SimConfig {
             for t in d.plan_at.iter().chain([&d.crew_start, &d.crew_end]) {
                 time_of_day(t)?;
             }
+        }
+        let i = &self.inbound;
+        if i.max_cases_per_truck == 0 {
+            return Err("inbound.max_cases_per_truck must be at least 1".into());
+        }
+        if !positive(i.target_days) || !non_negative(i.reorder_days) || i.reorder_days >= i.target_days {
+            return Err("inbound needs 0 <= reorder_days < target_days".into());
+        }
+        let per_day: f64 = self.orders.per_hour.iter().sum();
+        if !non_negative(self.orders.large_items_per_day) || self.orders.large_items_per_day > per_day {
+            return Err("orders.large_items_per_day must be between 0 and the orders a day".into());
         }
         if w.orders_per_pick_list == 0 {
             return Err("work.orders_per_pick_list must be at least 1".into());

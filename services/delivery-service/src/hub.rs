@@ -382,6 +382,7 @@ impl Hub {
                     .map(|(s, seq)| Stop {
                         seq,
                         address: s.address,
+                        area: Some(s.area),
                         lat: s.point.lat,
                         lon: s.point.lon,
                         orders: s.orders,

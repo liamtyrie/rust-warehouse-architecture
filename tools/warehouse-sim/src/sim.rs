@@ -271,6 +271,8 @@ pub struct Sim {
     pub clock: Clock,
     pub api: Api,
     pub stats: Stats,
+    /// What suppliers have sent that isn't in a bin yet.
+    pub pipeline: crate::supply::Pipeline,
 }
 
 pub type Ctx = Arc<Sim>;

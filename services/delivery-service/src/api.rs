@@ -161,6 +161,7 @@ impl From<Parcel> for ParcelRow {
 struct StopRow {
     seq: u32,
     address: Address,
+    area: Option<String>,
     lat: f64,
     lon: f64,
     orders: Vec<String>,
@@ -239,6 +240,7 @@ impl From<Route> for RouteRow {
                 .map(|s| StopRow {
                     seq: s.seq,
                     address: s.address,
+                    area: s.area,
                     lat: s.lat,
                     lon: s.lon,
                     orders: s.orders,
@@ -461,7 +463,17 @@ async fn vans(State(hub): State<Hub>) -> ApiResult<Vans> {
         })
         .collect();
     let mut rows = Vec::with_capacity(hub.config.areas.len());
-    for area in &hub.config.areas {
+    let adhoc: Vec<crate::config::Area> = hub
+        .config
+        .adhoc_vans()
+        .into_iter()
+        .map(|van| crate::config::Area {
+            van,
+            name: "Ad hoc".into(),
+            districts: Vec::new(),
+        })
+        .collect();
+    for area in hub.config.areas.iter().chain(&adhoc) {
         let route = hub
             .routes
             .find_one(doc! { "van": &area.van })
@@ -683,7 +695,7 @@ async fn tracking(State(hub): State<Hub>, Path(query): Path<String>) -> Response
             services: p.services,
             town: p.address.as_ref().map(|a| a.town.clone()),
             postcode: p.address.as_ref().map(|a| a.postcode.clone()),
-            van: p.van,
+            van: route.as_ref().map(|r| r.van.clone()).or(p.van),
             area: p.area,
             attempts: p.attempts,
             route_id: p.route_id,

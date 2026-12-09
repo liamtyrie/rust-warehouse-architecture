@@ -306,6 +306,9 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
           <Badge v-for="d in v.districts" :key="d.code" variant="outline" class="font-mono text-[11px]" :title="d.town">
             {{ d.code }}
           </Badge>
+          <span v-if="!v.districts.length" class="text-muted-foreground text-xs">
+            Extra van for stops that didn't fit their own area's van
+          </span>
         </div>
       </CardHeader>
       <CardContent class="flex flex-1 flex-col gap-3">
@@ -668,7 +671,15 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
                 </span>
                 <div class="min-w-0 flex-1 space-y-1">
                   <div class="flex flex-wrap items-baseline justify-between gap-2">
-                    <span class="font-medium">{{ s.address.name }}</span>
+                    <span class="font-medium">
+                      {{ s.address.name }}
+                      <Badge
+                        v-if="s.area && s.area !== detail?.area"
+                        variant="outline"
+                        class="ml-1 text-[11px] font-normal"
+                        title="Overflow from another area's van"
+                      >from {{ s.area }}</Badge>
+                    </span>
                     <Badge variant="secondary" :class="stopStatusTone[s.status]" :title="s.completed_at ? dateTime(s.completed_at) : undefined">
                       {{ stopStatusLabel[s.status] }}<template v-if="s.completed_at"> {{ time(s.completed_at) }}</template>
                     </Badge>

@@ -10,6 +10,6 @@ export default defineConfig({
   },
   server: {
     // warehouse-api serves /api (and, in a build, this app) from the same origin.
-    proxy: { '/api': 'http://localhost:8090' },
+    proxy: { '/api': 'http://127.0.0.1:8090' },
   },
 })

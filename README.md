@@ -196,7 +196,7 @@ services/                  long-running processes
   pack-service/            picked totes → cartons chosen from product sizes → labels → OrderPacked
   ship-service/            packages onto carriers' trailers at the dock doors → departures → OrderShipped, TrailerDeparted
   delivery-service/        the two-person partner's hub: linehaul in, van routes by area, crews' stops, tracking
-  warehouse-api/           read-only backend for the dashboard; also serves it
+  warehouse-api/           backend and gateway for the dashboard; also serves it
 tools/
   warehouse-sim/           the whole building around the clock: trucks, staff on shifts, customers, vans
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
@@ -557,7 +557,7 @@ cd client && bun install && bun run dev # http://localhost:5173 (proxies /api to
 The dashboard talks only to `warehouse-api`:
 
 - `GET /api/overview` combines every service's `/readyz` and outbox backlog with Kafka topic, consumer-lag and dead-letter positions.
-- `/api/services/{service}/{path}` passes `GET`s and `POST`s through to that service's own `/api/{path}`. Each service serves these on its health port, alongside `/healthz` and `/readyz`, so each service still owns its data. The gateway holds no state: the stations' actions (claiming work, confirming a pick, submitting a count) go straight to the service that owns them.
+- `/api/services/{service}/{path}` passes `GET`s and `POST`s through to that service's own `/api/{path}`. Each service serves these on its health port, alongside `/healthz` and `/readyz`, so each service still owns its data. The gateway holds no state: the stations' actions (claiming work, confirming a pick, submitting a count) go straight to the service that owns them. POSTs must be `application/json`. Each path segment is passed on as one segment, so an encoded `..` or `?` can't reach anything outside the service's `/api`.
 
 ### Using the dashboard
 
@@ -754,8 +754,9 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
   | ship-service | 8100 |
   | delivery-service | 8101 |
 
+- **Local only by default.** Nothing here has logins, so every service listens on `127.0.0.1` (`BIND_ADDRESS`; the container image sets `0.0.0.0`), and the compose file publishes MongoDB, Kafka and the tools on `127.0.0.1` only. Every HTTP server refuses requests that would change something when the browser says they come from another site (`Sec-Fetch-Site`, or `Origin` against `Host`), so a page elsewhere can't use your browser to act on the warehouse. Reads, and clients that aren't browsers (curl, the simulation), are unaffected.
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
-- **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_RETRY_MINUTES`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`. On Kubernetes, the site config is a ConfigMap mounted into the setup Jobs and every Deployment.
+- **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_RETRY_MINUTES`, `BIND_ADDRESS`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`. On Kubernetes, the site config is a ConfigMap mounted into the setup Jobs and every Deployment.
 
 ### Running on Kubernetes (kind)
 

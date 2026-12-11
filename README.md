@@ -148,8 +148,8 @@ Today trucks arrive at inbound doors, their cases are unloaded onto the dock, an
 Every service follows the same shape, provided by the `common-outbox` crate:
 
 1. **Write.** Business state and the events describing it are written in **one MongoDB transaction** (`Outbox::begin` → writes → `UnitOfWork::publish` → `commit`). Either both are stored or neither is.
-2. **Relay.** An `OutboxRelay` publishes committed events to Kafka. A change stream wakes it immediately, and it polls every 5 s as a fallback. Each record is claimed with a 30 s lease, so a relay that crashes mid-publish never strands an event. Failed publishes back off exponentially and are marked `failed` after 10 attempts.
-3. **Consume.** Consumers handle each event inside a transaction that also records its `event_id` (`Outbox::begin_for_event`), so redelivered events are skipped. Offsets are committed only after success. Messages that keep failing go to `<topic>.dlq`.
+2. **Relay.** An `OutboxRelay` publishes committed events to Kafka. A change stream wakes it immediately, and it polls every 5 s as a fallback. Each record is claimed with a 30 s lease, so a relay that crashes mid-publish never strands an event. Failed publishes back off exponentially (up to 5 minutes between tries) and are never given up on: an event committed during a Kafka outage goes out when Kafka is back. Events with the same topic and key are published in the order they were written. The relay won't publish one while an earlier one for that key is still unsent, and it stops a pass at the first failure rather than skipping ahead. A record that has failed 10 times is counted as stuck in the outbox stats, so it shows on the dashboard.
+3. **Consume.** Consumers handle each event inside a transaction that also records its `event_id` (`Outbox::begin_for_event`), so redelivered events are skipped. Offsets are committed only after success. A handler error (MongoDB unreachable, say) is retried with backoff for up to `KAFKA_RETRY_MINUTES` (default 15), so a short outage delays messages instead of dead-lettering them. Receive errors while Kafka itself is down are summarised in the log rather than paused on, so consumers catch up within seconds once it's back. Messages that are malformed or rejected outright, or still failing after that, go to `<topic>.dlq`.
 
 Delivery is at-least-once end to end, and processing is effectively-once because consumers deduplicate.
 
@@ -172,7 +172,7 @@ sequenceDiagram
     K-->>C: Deliver (at least once)
     C->>C: Transaction: skip if its event_id is already recorded,<br/>else handle it and record the event_id
     C->>K: Commit the offset
-    Note over C,K: Keeps failing? It goes to topic.dlq
+    Note over C,K: Still failing after 15 minutes of retries? It goes to topic.dlq
 ```
 
 ### Repository layout
@@ -251,7 +251,7 @@ Physical totes are reused, so stow tracks each **trip** of a tote (filled at rec
 Some stock can't go straight from the dock to a bin. As in an Amazon building, it's taken to **Problem Solve**, where a person decides what happens to it:
 
 - **Damaged on arrival.** When a receiver opens a case, some units may be damaged. They're recorded on the receipt and reported to Problem Solve. The rest go into the tote for stow, all in the same transaction.
-- **Nowhere to put it.** When a stower reaches units that no bin can take, stow reports them: either the suitable bins are full (`no_space`), or no location in the layout could ever take the product (`no_compatible_location`). The report and the tote's update happen in one transaction, so no units are lost.
+- **Nowhere to put it.** When a stower reaches units that no bin can take, stow reports them: either the suitable bins are full (`no_space`), or no location in the layout could ever take the product (`no_compatible_location`). Units of a SKU stow has no product details for (`unknown_product`) are reported too, rather than blocking the stower's tote. The report and the tote's update happen in one transaction, so no units are lost.
 
 Each report opens a case in `problem-solve-service`. Cases are resolved from the dashboard's Problem Solve page, or with `POST /api/cases/{id}/resolve`:
 
@@ -275,7 +275,7 @@ Outbound starts when a customer places an order. `order-service` accepts it over
 Inventory then **allocates** it: it reserves the stock in specific bins (most available first, so the order is picked from as few places as possible), which is what picking will work from next. Allocation is all-or-nothing per order:
 
 - **Everything is available:** `OrderAllocated`, listing the bins for each line. `reserved` goes up on those bins and SKUs, and `on_hand - reserved` is what's still available to promise.
-- **Anything is short:** `OrderBackordered`, with what was short. Nothing is reserved. Inventory keeps the request, and whenever a SKU is stowed it retries backorders containing that SKU, oldest first, in the same transaction as the stow.
+- **Anything is short:** `OrderBackordered`, with what was short. Nothing is reserved. Inventory keeps the request, and whenever a SKU is stowed it retries backorders containing that SKU, oldest first, in the same transaction as the stow. It works down the whole queue, so an older order that still can't be filled doesn't hide the newer ones behind it, and stops once the SKU has none left to promise (or after 500 tries, to keep the transaction bounded).
 
 Both answers go on one topic, keyed by order id, so the order service sees them in order. Reservations never promise the same unit twice: two allocations (or an allocation and a stow) for the same SKU write the same `sku_stock` document, so MongoDB rejects one transaction with a write conflict and it's retried against the new balance. Every reserved unit is accounted for:
 
@@ -290,7 +290,7 @@ reserved on each SKU = reserved across its bins = units in allocated orders
 Confirming a pick (`POST /api/pick-lists/{id}/picks`) publishes `ItemPicked`, and an order's last pick also publishes `OrderPicked`; the tote is then ready for pack. Then:
 
 - **Inventory** lowers `on_hand` and `reserved` together and writes a `pick` ledger entry.
-- **Stow** gives the bin back its volume and weight (and its bay's weight). Bins now count units per SKU, so when a SKU's last unit leaves a bin, the SKU leaves the bin's list too, freeing single-SKU locations such as pallets.
+- **Stow** gives the bin back its volume and weight (and its bay's weight). Each bin records the space each SKU's units took when they were stowed, and a pick gives back its share of that, so changing a product's size in the catalog can't make the bin's totals drift. Bins now count units per SKU, so when a SKU's last unit leaves a bin, the SKU leaves the bin's list too, freeing single-SKU locations such as pallets.
 - **Orders** move to `picking` when they're put on a pick list, then to `picked`.
 
 Allocation and picking events arrive on different topics, so the order service can see them out of order (for example, picked before allocated when it's catching up). Each event always records its details, and an order's status only ever moves forwards, so the result is the same in any order. Two pickers asking for work at the same moment conflict on the same orders; the loser retries after a short random wait and gets the next ones.
@@ -373,7 +373,7 @@ The hub's day is `[schedule]` in [`config/delivery.toml`](config/delivery.toml),
   | VAN-08 | Newcastle & Gateshead | NE1, NE3, NE4, NE6, NE8, NE9 |
   | ADHOC-01, ADHOC-02 | Ad hoc | overflow from any area |
 
-- **Planning.** delivery-service plans by itself at `plan_at` each evening, for the next day. If it was down then, it catches up when it's back, as long as that's before the first drop. `POST /api/routes/plan[?date=YYYY-MM-DD]` plans on demand: tomorrow by default, or today before the first drop. The parcels considered are those at the hub and those on a trailer on its way. Routes for that day that haven't left are planned again along with everything else (customers get their updated window), and a van whose route has left is busy. Each day planned is recorded (`plans`), which the dashboard shows. The planner is a pure function, unit-tested in [`planner.rs`](services/delivery-service/src/planner.rs):
+- **Planning.** delivery-service plans by itself at `plan_at` each evening, for the next day. If it was down then, it catches up when it's back, as long as that's before the first drop. `POST /api/routes/plan[?date=YYYY-MM-DD]` plans on demand: tomorrow by default, or today before the first drop. The parcels considered are those at the hub and those on a trailer on its way. Routes for that day that haven't left are planned again along with everything else (customers get their updated window), and a van whose route has left is busy. Each day planned is recorded (`plans`), which the dashboard shows. If parcels for tomorrow turn up after the evening plan (a late trailer), the scheduler plans again that evening, so they're not left for the day after. Planned routes from a day that has passed are released, and their parcels go back into the queue. The planner is a pure function, unit-tested in [`planner.rs`](services/delivery-service/src/planner.rs):
   1. Each parcel's postcode district gives its area, and so its van.
   2. Parcels for the same address (postcode and first line) are **one stop**, even across orders.
   3. The van takes its area's stops **oldest first while they fit**. The vans are 3.5-tonne Lutons, which carry appliances and the furniture too big for Amazon's own vans (wardrobes, bed frames, mattresses, sofas). A van fits by volume (20 m³ box, 80% usable), weight (1,200 kg), stops (30) and the length of the crew's day (`vans.max_route_hours`, 10: driving there and back plus the time at every door).
@@ -381,7 +381,7 @@ The hub's day is `[schedule]` in [`config/delivery.toml`](config/delivery.toml),
   5. The stops are put in order: nearest neighbour from the hub, then **2-opt**, which reverses any stretch of the round trip that makes it shorter, so a route never crosses itself. A stop's position is its district's centre plus a fixed offset derived from the full postcode, so the same address always plots in the same place.
   6. Each stop gets its road distance from the last one (straight line × 1.3), its driving time (45 km/h), and its time at the door: 10 minutes, plus 30 to install and 10 to disconnect and load the old appliance, when ordered.
   7. **Times.** Counting from the departure, each stop gets a planned arrival, and the customer a window: the earliest 4-hour window that holds the arrival with at least an hour to spare. The parcel's history says "Delivery booked for Thu 10 Dec between 12:00 and 16:00 (VAN-03, stop 5 of 22)".
-- **Routes.** A route is for one day (`delivery_date`), and a unique index gives each van one route a day. It is **planned**, then **out** (`POST /api/routes/{id}/start {"crew"}`), then **complete**. It can't start before its day, or while any of its parcels still hasn't reached the hub (`409`, saying how many). The crew reports each stop in order: `POST /api/routes/{id}/stops/{seq}/complete` with `{"outcome": "delivered", "installed": true, "recycled": true}` or `{"outcome": "failed", "reason": "no one home"}`. Only the next pending stop can be completed (`409` otherwise), and installed or recycled must have been ordered at that stop (`422`). A failed parcel goes back to the hub for the next plan, keeping its place in the queue ahead of newer arrivals. After three failed attempts (`timing.max_attempts`) it goes to exception, to be returned.
+- **Routes.** A route is for one day (`delivery_date`), and a unique index gives each van one route a day. It is **planned**, then **out** (`POST /api/routes/{id}/start {"crew"}`), then **complete**. It can only start on its day, or while any of its parcels still hasn't reached the hub (`409`, saying how many). The crew reports each stop in order: `POST /api/routes/{id}/stops/{seq}/complete` with `{"outcome": "delivered", "installed": true, "recycled": true}` or `{"outcome": "failed", "reason": "no one home"}`. Only the next pending stop can be completed (`409` otherwise), and installed or recycled must have been ordered at that stop (`422`). A failed parcel goes back to the hub for the next plan, keeping its place in the queue ahead of newer arrivals. After three failed attempts (`timing.max_attempts`) it goes to exception, to be returned.
 - **Tracking.** `GET /api/tracking/{tracking number or order id}` gives each parcel's status, its delivery day and window, its van, and its stop: "stop 23 of 31; the crew is on stop 19, 4 stops away, about 70 minutes". It also has the full scan history (left the building, arrived at the hub, on VAN-01's route as stop 3 of 12, out for delivery, delivered and installed). It shows the town and postcode only, never the full address. Minutes are worked out at the plan's pace, so they stay right whatever speed the simulation runs at.
 
 A parcel's life at the hub:
@@ -484,6 +484,8 @@ SIM_SPEED=60 SIM_START=06:00 SIM_HOURS=4 cargo run -p warehouse-sim   # four bus
 # Watch a topic
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
 ```
+
+**Tests.** `cargo test --workspace` runs the unit tests, which need nothing running. A few tests check behaviour that only shows against a real database (backorders beyond the first page, bin space after a product is resized). They're marked `#[ignore]` and need the compose MongoDB: `cargo test --workspace -- --ignored`. Each uses a `warehouse_test_*` database of its own and drops it afterwards.
 
 **Starting over.** `warehouse-ops reset` lists every `warehouse_*` database, the warehouse's topics and its consumer groups; `--yes` removes them all (other groups on the broker, such as Schema Registry's, are left alone). Stop the services first, then run the setup commands, the catalog import and `warehouse-sim restock` again.
 
@@ -753,7 +755,7 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
   | delivery-service | 8101 |
 
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
-- **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.
+- **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_RETRY_MINUTES`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`. On Kubernetes, the site config is a ConfigMap mounted into the setup Jobs and every Deployment.
 
 ### Running on Kubernetes (kind)
 

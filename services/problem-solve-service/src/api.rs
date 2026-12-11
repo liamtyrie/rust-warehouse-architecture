@@ -19,10 +19,11 @@ use serde_json::json;
 
 use crate::model::{Case, CaseStatus};
 
-const REASONS: [ProblemReason; 3] = [
+const REASONS: [ProblemReason; 4] = [
     ProblemReason::Damaged,
     ProblemReason::NoSpace,
     ProblemReason::NoCompatibleLocation,
+    ProblemReason::UnknownProduct,
 ];
 const RESOLUTIONS: [Resolution; 5] = [
     Resolution::Restow,
@@ -362,7 +363,15 @@ mod tests {
     #[test]
     fn wire_names_match_the_dashboard_contract() {
         let reasons: Vec<String> = REASONS.iter().map(name).collect();
-        assert_eq!(reasons, ["damaged", "no_space", "no_compatible_location"]);
+        assert_eq!(
+            reasons,
+            [
+                "damaged",
+                "no_space",
+                "no_compatible_location",
+                "unknown_product"
+            ]
+        );
         let resolutions: Vec<String> = RESOLUTIONS.iter().map(name).collect();
         assert_eq!(
             resolutions,

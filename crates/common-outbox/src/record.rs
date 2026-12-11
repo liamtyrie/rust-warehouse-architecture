@@ -10,7 +10,8 @@ pub enum OutboxStatus {
     Processing,
     /// Acknowledged by Kafka.
     Sent,
-    /// Gave up after too many attempts. Needs a human (or a replay tool) to look at it.
+    /// Left over from older versions, which gave up after too many attempts. The relay no
+    /// longer gives up (an event is never dropped), and puts these back to pending on start.
     Failed,
 }
 
@@ -31,6 +32,10 @@ pub struct OutboxRecord {
     pub status: OutboxStatus,
     pub attempts: u32,
     pub created_at: DateTime,
+    /// Breaks ties between records created in the same millisecond, in the order they were
+    /// written (microseconds since the epoch, strictly increasing within a process).
+    #[serde(default)]
+    pub seq: i64,
     /// Earliest time the record may be (re)tried. Used for retry back-off.
     pub available_at: DateTime,
     #[serde(default, skip_serializing_if = "Option::is_none")]

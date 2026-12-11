@@ -187,7 +187,7 @@ export interface Product {
 
 // ── Problem Solve ──────────────────────────────────────────────────────────────────────────
 
-export type ProblemReason = "damaged" | "no_space" | "no_compatible_location"
+export type ProblemReason = "damaged" | "no_space" | "no_compatible_location" | "unknown_product"
 export type ProblemSource = "receive" | "stow"
 export type Resolution = "restow" | "return_to_vendor" | "liquidate" | "donate" | "dispose"
 

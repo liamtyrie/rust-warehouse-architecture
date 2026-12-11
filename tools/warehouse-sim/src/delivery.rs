@@ -48,13 +48,40 @@ const FIRST_NAMES: [&str; 16] = [
     "Oscar", "Freya", "Charlie", "Ella", "Alfie",
 ];
 const SURNAMES: [&str; 16] = [
-    "Smith", "Jones", "Taylor", "Brown", "Wilson", "Robson", "Thompson", "Walker", "Wright",
-    "Hall", "Wood", "Clarke", "Bell", "Dixon", "Armstrong", "Atkinson",
+    "Smith",
+    "Jones",
+    "Taylor",
+    "Brown",
+    "Wilson",
+    "Robson",
+    "Thompson",
+    "Walker",
+    "Wright",
+    "Hall",
+    "Wood",
+    "Clarke",
+    "Bell",
+    "Dixon",
+    "Armstrong",
+    "Atkinson",
 ];
 const STREETS: [&str; 16] = [
-    "High Street", "Station Road", "Church Lane", "Victoria Road", "Park Avenue", "The Green",
-    "Front Street", "Mill Lane", "Albert Road", "Queen Street", "Coronation Street",
-    "Westbourne Grove", "Durham Road", "Linthorpe Road", "Marton Road", "Yarm Lane",
+    "High Street",
+    "Station Road",
+    "Church Lane",
+    "Victoria Road",
+    "Park Avenue",
+    "The Green",
+    "Front Street",
+    "Mill Lane",
+    "Albert Road",
+    "Queen Street",
+    "Coronation Street",
+    "Westbourne Grove",
+    "Durham Road",
+    "Linthorpe Road",
+    "Marton Road",
+    "Yarm Lane",
 ];
 /// Letters UK postcodes use in the inward code.
 const INWARD_LETTERS: &[u8] = b"ABDEFGHJLNPQRSTUWXYZ";
@@ -139,7 +166,9 @@ struct Linehaul {
 
 /// Drives each two-person trailer from the building to the hub, and unloads it there.
 pub async fn linehaul_driver(ctx: Ctx) {
-    let Some(d) = &ctx.config.delivery else { return };
+    let Some(d) = &ctx.config.delivery else {
+        return;
+    };
     let api = &ctx.config.apis.delivery;
     // Trailer → simulated time it reaches the hub.
     let mut due: HashMap<String, f64> = HashMap::new();
@@ -154,7 +183,13 @@ pub async fn linehaul_driver(ctx: Ctx) {
         {
             Reply::Ok(rows) => rows,
             other => {
-                if !setback(&ctx, "linehaul", "Couldn't see the trailers on the road", other).await
+                if !setback(
+                    &ctx,
+                    "linehaul",
+                    "Couldn't see the trailers on the road",
+                    other,
+                )
+                .await
                 {
                     return;
                 }
@@ -226,7 +261,11 @@ impl Route {
 
     /// The drive back to the hub: what's left of the planned time after the stops.
     fn return_mins(&self) -> f64 {
-        let stops: f64 = self.stops.iter().map(|s| s.drive_mins + s.service_mins).sum();
+        let stops: f64 = self
+            .stops
+            .iter()
+            .map(|s| s.drive_mins + s.service_mins)
+            .sum();
         (self.planned_mins - stops).max(0.0)
     }
 }
@@ -235,7 +274,9 @@ impl Route {
 /// plan says (to reach stop 1 at the first drop), drive to each stop in order, deliver (fitting
 /// the new appliance and taking the old one when ordered), and drive back. One route a day.
 pub async fn van_crew(ctx: Ctx, van: String) {
-    let Some(d) = &ctx.config.delivery else { return };
+    let Some(d) = &ctx.config.delivery else {
+        return;
+    };
     let api = &ctx.config.apis.delivery;
     let crew = format!("{van} crew");
     let (start, end) = (
@@ -336,11 +377,20 @@ pub async fn van_crew(ctx: Ctx, van: String) {
             }
         }
         if route.next().is_none() {
-            tracing::info!(time = ctx.clock.label(), van, route_id = route.route_id, "Route done, heading back");
+            tracing::info!(
+                time = ctx.clock.label(),
+                van,
+                route_id = route.route_id,
+                "Route done, heading back"
+            );
             if !ctx.clock.wait(vary(route.return_mins() * 60.0)).await {
                 return;
             }
-            tracing::info!(time = ctx.clock.label(), van, "Back at the hub; done for the day");
+            tracing::info!(
+                time = ctx.clock.label(),
+                van,
+                "Back at the hub; done for the day"
+            );
         }
         // One route a day: back in tomorrow.
         if !ctx.clock.wait(until(&ctx, &d.crew_start)).await {
@@ -353,7 +403,9 @@ pub async fn van_crew(ctx: Ctx, van: String) {
 /// if there's no route today or it can't leave before `crew_end` (its parcels never reached
 /// the hub); `None` if the simulation is stopping.
 async fn go_out(ctx: &Ctx, van: &str, crew: &str, crew_end: f64) -> Option<Option<Route>> {
-    let Some(d) = &ctx.config.delivery else { return Some(None) };
+    let Some(d) = &ctx.config.delivery else {
+        return Some(None);
+    };
     let api = &ctx.config.apis.delivery;
     let today = ctx.clock.date();
     let route = loop {

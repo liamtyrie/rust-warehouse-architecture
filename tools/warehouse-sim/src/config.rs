@@ -356,18 +356,26 @@ impl SimConfig {
         if i.max_cases_per_truck == 0 {
             return Err("inbound.max_cases_per_truck must be at least 1".into());
         }
-        if !positive(i.target_days) || !non_negative(i.reorder_days) || i.reorder_days >= i.target_days {
+        if !positive(i.target_days)
+            || !non_negative(i.reorder_days)
+            || i.reorder_days >= i.target_days
+        {
             return Err("inbound needs 0 <= reorder_days < target_days".into());
         }
         let per_day: f64 = self.orders.per_hour.iter().sum();
-        if !non_negative(self.orders.large_items_per_day) || self.orders.large_items_per_day > per_day {
+        if !non_negative(self.orders.large_items_per_day)
+            || self.orders.large_items_per_day > per_day
+        {
             return Err("orders.large_items_per_day must be between 0 and the orders a day".into());
         }
         let b = &self.breaks;
         if !b.times.is_empty() && (b.groups == 0 || !non_negative(b.stagger_mins)) {
             return Err("breaks need at least one group and a stagger that isn't negative".into());
         }
-        if b.times.iter().any(|t| !non_negative(t.after_hours) || !positive(t.mins)) {
+        if b.times
+            .iter()
+            .any(|t| !non_negative(t.after_hours) || !positive(t.mins))
+        {
             return Err("each break needs after_hours >= 0 and mins > 0".into());
         }
         if w.orders_per_pick_list == 0 {
@@ -473,7 +481,10 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/warehouse-sim.toml");
         let mut config = SimConfig::load(&path).unwrap();
         config.breaks = Breaks {
-            times: vec![Break { after_hours: 2.0, mins: 15.0 }],
+            times: vec![Break {
+                after_hours: 2.0,
+                mins: 15.0,
+            }],
             groups: 3,
             stagger_mins: 20.0,
         };

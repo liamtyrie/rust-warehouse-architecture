@@ -319,9 +319,10 @@ async fn opening_stock(
     .await;
     match result {
         Ok(placed) => Json(placed).into_response(),
-        Err(StowError::UnknownProduct(sku)) => {
-            error(StatusCode::UNPROCESSABLE_ENTITY, format!("unknown sku {sku}"))
-        }
+        Err(StowError::UnknownProduct(sku)) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("unknown sku {sku}"),
+        ),
         Err(e) => ApiError::from(e.to_string()).into_response(),
     }
 }

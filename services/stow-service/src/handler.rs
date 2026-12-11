@@ -198,17 +198,31 @@ impl StowHandler {
                 .products
                 .find_one(doc! { "_id": item.sku as i64 })
                 .session(uow.session())
-                .await?
-                .ok_or(StowError::UnknownProduct(item.sku))?;
-            let allocation = bins::allocate(
-                &self.bins,
-                &self.bays,
-                uow.session(),
-                &Item::from(&product),
-                item.remaining,
-                1,
-            )
-            .await?;
+                .await?;
+            // Without its catalog record there's no size or weight to choose a bin by. Rather
+            // than refuse the tote (which would leave the stower stuck on it), the units go to
+            // Problem Solve like anything else that can't be put away.
+            let allocation = match &product {
+                Some(product) => {
+                    bins::allocate(
+                        &self.bins,
+                        &self.bays,
+                        uow.session(),
+                        &Item::from(product),
+                        item.remaining,
+                        1,
+                    )
+                    .await?
+                }
+                None => bins::Allocation {
+                    placements: Vec::new(),
+                    shortfall: Some(bins::Shortfall {
+                        units: item.remaining,
+                        reason: common_events::problem_solve::ProblemReason::UnknownProduct,
+                        detail: "not in stow's catalog: no size or weight to choose a bin".into(),
+                    }),
+                },
+            };
 
             if let Some((bin_id, quantity)) = allocation.placements.into_iter().next() {
                 tote.suggestion = Some(Suggestion {

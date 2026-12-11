@@ -344,6 +344,14 @@ pub async fn allocate(
                         "used_weight_g": item.weight_g * take,
                     };
                     inc.insert(contents_key(item.sku), take);
+                    inc.insert(
+                        format!("{}.volume_mm3", space_key(item.sku)),
+                        item.volume_mm3 * take,
+                    );
+                    inc.insert(
+                        format!("{}.weight_g", space_key(item.sku)),
+                        item.weight_g * take,
+                    );
                     doc! { "$inc": inc, "$addToSet": { "skus": item.sku as i64 } }
                 },
             )
@@ -445,6 +453,11 @@ pub fn indexes() -> Vec<IndexModel> {
 /// The field holding a SKU's unit count in a bin's `contents`.
 pub fn contents_key(sku: u64) -> String {
     format!("contents.{sku}")
+}
+
+/// The field holding the space a SKU's units take up in a bin.
+pub fn space_key(sku: u64) -> String {
+    format!("space.{sku}")
 }
 
 /// Give bins from before per-SKU counts existed their `contents`, rebuilt from the stow

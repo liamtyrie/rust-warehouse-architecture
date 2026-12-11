@@ -9,7 +9,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use common_events::catalog::LARGE_APPLIANCE;
 use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
-use common_events::orders::{Address, DeliveryService, LineServices, OrderLine as EventLine, OrderPlaced};
+use common_events::orders::{
+    Address, DeliveryService, LineServices, OrderLine as EventLine, OrderPlaced,
+};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
@@ -235,6 +237,11 @@ fn clean_address(address: Address) -> Result<Address, String> {
         .filter(|c| !c.is_whitespace())
         .collect::<String>()
         .to_uppercase();
+    // A postcode is plain letters and digits. Checking that first also makes the split below
+    // safe: on ASCII, a byte index is a character index (`É` would otherwise be cut in half).
+    if compact.is_empty() || !compact.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("{:?} isn't a UK postcode", address.postcode));
+    }
     let (outward, inward) = compact.split_at(compact.len().saturating_sub(3));
     let inward_ok = {
         let c: Vec<char> = inward.chars().collect();
@@ -514,9 +521,25 @@ mod tests {
         let ok = clean_address(address("ts18 1ab")).unwrap();
         assert_eq!(ok.postcode, "TS18 1AB");
         assert_eq!(ok.name, "Jo Bloggs");
-        assert_eq!(clean_address(address("NE16AB")).unwrap().postcode, "NE1 6AB");
-        assert_eq!(clean_address(address("dh1 3le")).unwrap().postcode, "DH1 3LE");
-        for bad in ["", "TS5", "12345", "TS5 AAB", "T 6AB", "TS5Q 6AB!"] {
+        assert_eq!(
+            clean_address(address("NE16AB")).unwrap().postcode,
+            "NE1 6AB"
+        );
+        assert_eq!(
+            clean_address(address("dh1 3le")).unwrap().postcode,
+            "DH1 3LE"
+        );
+        for bad in [
+            "",
+            "TS5",
+            "12345",
+            "TS5 AAB",
+            "T 6AB",
+            "TS5Q 6AB!",
+            "xé12",
+            "TS5 6ÀB",
+            "NE1 6A\u{0}",
+        ] {
             assert!(clean_address(address(bad)).is_err(), "{bad}");
         }
     }

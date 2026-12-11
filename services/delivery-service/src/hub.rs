@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use chrono::{Duration as Minutes, NaiveDate, NaiveTime, Timelike, Utc};
 use common_events::orders::DeliveryService;
-use common_runtime::site_time::{at_local, day_label, local_date, local_time};
 use common_events::shipping::TrailerDeparted;
 use common_outbox::{is_duplicate_key, Outbox, OutboxError, UnitOfWork};
+use common_runtime::site_time::{at_local, day_label, local_date, local_time};
 use futures_util::TryStreamExt;
 use mongodb::bson::{doc, to_bson, DateTime, Document};
 use mongodb::options::ReturnDocument;
@@ -251,10 +251,16 @@ impl Hub {
     /// route stay on it; others with an address in one of the areas wait for a route; the rest
     /// go to exceptions.
     pub async fn arrive(&self, trailer_id: &str) -> Result<Linehaul, HubError> {
-        transaction!(self.outbox, |uow| self.arrive_in(&mut uow, trailer_id).await)
+        transaction!(self.outbox, |uow| self
+            .arrive_in(&mut uow, trailer_id)
+            .await)
     }
 
-    async fn arrive_in(&self, uow: &mut UnitOfWork, trailer_id: &str) -> Result<Linehaul, HubError> {
+    async fn arrive_in(
+        &self,
+        uow: &mut UnitOfWork,
+        trailer_id: &str,
+    ) -> Result<Linehaul, HubError> {
         let now = DateTime::now();
         let Some(_) = self
             .linehaul
@@ -389,13 +395,15 @@ impl Hub {
                 None
             };
             if let Some(date) = due {
-                match self.plans.find_one(doc! { "_id": date.to_string() }).await {
-                    Ok(Some(_)) => {}
-                    Ok(None) => {
+                match self.plan_due(date, date > today).await {
+                    Ok(Some(why)) => {
                         if let Err(e) = self.plan(date).await {
                             tracing::warn!(delivery_date = %date, "Scheduled plan failed: {e}");
+                        } else {
+                            tracing::info!(delivery_date = %date, "{why}");
                         }
                     }
+                    Ok(None) => {}
                     Err(e) => tracing::warn!("Couldn't check the plans: {e}"),
                 }
             }
@@ -404,6 +412,81 @@ impl Hub {
                 _ = tokio::time::sleep(Duration::from_secs(30)) => {}
             }
         }
+    }
+
+    /// Whether the schedule should plan `date` now, and why. Each day is planned once; but in
+    /// the evening (`evening`: planning for tomorrow), parcels that reached the hub's books
+    /// after that plan (a manifest held up on its way, a trailer that filled and left late)
+    /// get the day planned again, rather than waiting a day for nothing.
+    async fn plan_due(
+        &self,
+        date: NaiveDate,
+        evening: bool,
+    ) -> Result<Option<&'static str>, HubError> {
+        let Some(plan) = self
+            .plans
+            .find_one(doc! { "_id": date.to_string() })
+            .await?
+        else {
+            return Ok(Some("Scheduled plan"));
+        };
+        if !evening {
+            return Ok(None);
+        }
+        let Ok(planned_at) = plan.get_datetime("planned_at") else {
+            return Ok(None);
+        };
+        let late = self
+            .parcels
+            .count_documents(doc! {
+                "status": { "$in": ["in_transit", "at_depot"] },
+                "van": { "$ne": null },
+                "waiting_since": { "$gt": planned_at },
+            })
+            .await?;
+        Ok((late > 0).then_some("Re-planned for parcels that arrived after the plan"))
+    }
+
+    /// Take parcels off routes that haven't left, back to the hub (or on their way to it) for
+    /// another plan, and delete the routes. `note` goes in the parcels' history.
+    async fn release_routes(
+        &self,
+        uow: &mut UnitOfWork,
+        route_ids: &[&String],
+        note: Option<&str>,
+    ) -> Result<(), HubError> {
+        if route_ids.is_empty() {
+            return Ok(());
+        }
+        for (filter, status) in [
+            (doc! { "at_hub": true }, ParcelStatus::AtDepot),
+            (doc! {}, ParcelStatus::InTransit),
+        ] {
+            let mut filter = filter;
+            filter.insert("route_id", doc! { "$in": route_ids });
+            filter.insert("status", "planned");
+            let mut update = doc! { "$set": {
+                "status": status.as_str(),
+                "route_id": null,
+                "stop": null,
+                "delivery_date": null,
+                "window_start": null,
+                "window_end": null,
+                "updated_at": DateTime::now(),
+            } };
+            if let Some(note) = note {
+                update.insert("$push", doc! { "history": scan(status, note)? });
+            }
+            self.parcels
+                .update_many(filter, update)
+                .session(uow.session())
+                .await?;
+        }
+        self.routes
+            .delete_many(doc! { "_id": { "$in": route_ids } })
+            .session(uow.session())
+            .await?;
+        Ok(())
     }
 
     async fn plan_in(&self, uow: &mut UnitOfWork, date: NaiveDate) -> Result<PlanResult, HubError> {
@@ -426,32 +509,30 @@ impl Hub {
             .filter(|r| r.status == RouteStatus::Planned)
             .map(|r| &r.route_id)
             .collect();
-        if !replanned.is_empty() {
-            let unbook = |status: &str| {
-                doc! { "$set": {
-                    "status": status,
-                    "route_id": null,
-                    "stop": null,
-                    "delivery_date": null,
-                    "window_start": null,
-                    "window_end": null,
-                } }
-            };
-            for (filter, status) in [
-                (doc! { "at_hub": true }, "at_depot"),
-                (doc! {}, "in_transit"),
-            ] {
-                let mut filter = filter;
-                filter.insert("route_id", doc! { "$in": &replanned });
-                filter.insert("status", "planned");
-                self.parcels
-                    .update_many(filter, unbook(status))
-                    .session(uow.session())
-                    .await?;
-            }
-            self.routes
-                .delete_many(doc! { "_id": { "$in": &replanned } })
-                .session(uow.session())
+        self.release_routes(uow, &replanned, None).await?;
+        // Routes for an earlier day that never left (their parcels never all reached the hub,
+        // or no crew took them): their parcels go back into the pool for this plan.
+        let today = local_date(Utc::now()).to_string();
+        let stale: Vec<Route> = self
+            .routes
+            .find(doc! { "status": "planned", "delivery_date": { "$lt": &today, "$ne": "" } })
+            .session(uow.session())
+            .await?
+            .stream(uow.session())
+            .try_collect()
+            .await?;
+        for route in &stale {
+            tracing::warn!(
+                route_id = route.route_id,
+                van = route.van,
+                delivery_date = route.delivery_date,
+                "Route never went out; its parcels go on this plan"
+            );
+            let note = format!(
+                "{}'s route for {} didn't go out; back for the next plan",
+                route.van, route.delivery_date
+            );
+            self.release_routes(uow, &[&route.route_id], Some(&note))
                 .await?;
         }
         let waiting: Vec<Parcel> = self
@@ -473,10 +554,7 @@ impl Hub {
                     volume_m3: p.volume_m3(),
                     weight_kg: f64::from(p.weight_g) / 1000.0,
                     services: p.services.clone(),
-                    waiting_since: p
-                        .waiting_since
-                        .unwrap_or(p.updated_at)
-                        .timestamp_millis(),
+                    waiting_since: p.waiting_since.unwrap_or(p.updated_at).timestamp_millis(),
                 })
             })
             .collect();
@@ -549,12 +627,7 @@ impl Hub {
                 started_at: None,
                 completed_at: None,
             };
-            if let Err(e) = self
-                .routes
-                .insert_one(&route)
-                .session(uow.session())
-                .await
-            {
+            if let Err(e) = self.routes.insert_one(&route).session(uow.session()).await {
                 return Err(if is_duplicate_key(&e) {
                     HubError::Conflict(format!("{} already has a route for {day}", route.van))
                 } else {
@@ -675,11 +748,15 @@ impl Hub {
             .session(uow.session())
             .await?
         {
-            if !route.delivery_date.is_empty() && route.delivery_date > today {
-                return Err(HubError::Conflict(format!(
-                    "route {route_id} is for {}",
-                    route.delivery_date
-                )));
+            if !route.delivery_date.is_empty() && route.delivery_date != today {
+                return Err(HubError::Conflict(if route.delivery_date > today {
+                    format!("route {route_id} is for {}", route.delivery_date)
+                } else {
+                    format!(
+                        "route {route_id} was for {} and didn't go out; its parcels go on the next plan",
+                        route.delivery_date
+                    )
+                }));
             }
             let missing = self
                 .parcels
@@ -722,7 +799,13 @@ impl Hub {
             )
             .session(uow.session())
             .await?;
-        tracing::info!(route_id, van = route.van, crew, stops = route.stops.len(), "Route started");
+        tracing::info!(
+            route_id,
+            van = route.van,
+            crew,
+            stops = route.stops.len(),
+            "Route started"
+        );
         Ok(route)
     }
 
@@ -798,10 +881,14 @@ impl Hub {
         }
         let wants = |s: DeliveryService| next.services.contains(&s);
         if report.installed && !wants(DeliveryService::Installation) {
-            return Err(HubError::Invalid("no installation was ordered at this stop".into()));
+            return Err(HubError::Invalid(
+                "no installation was ordered at this stop".into(),
+            ));
         }
         if report.recycled && !wants(DeliveryService::Recycling) {
-            return Err(HubError::Invalid("no recycling was ordered at this stop".into()));
+            return Err(HubError::Invalid(
+                "no recycling was ordered at this stop".into(),
+            ));
         }
         let delivered = report.outcome == Outcome::Delivered;
         let last = route.done() + 1 == route.stops.len();
@@ -809,7 +896,10 @@ impl Hub {
         let now = DateTime::now();
         let field = |name: &str| format!("stops.{index}.{name}");
         let mut set = Document::new();
-        set.insert(field("status"), if delivered { "delivered" } else { "failed" });
+        set.insert(
+            field("status"),
+            if delivered { "delivered" } else { "failed" },
+        );
         set.insert(field("completed_at"), now);
         set.insert(field("installed"), report.installed);
         set.insert(field("recycled"), report.recycled);
@@ -901,7 +991,12 @@ impl Hub {
                 .await?;
         }
         if last {
-            tracing::info!(route_id, van = route.van, stops = route.stops.len(), "Route complete");
+            tracing::info!(
+                route_id,
+                van = route.van,
+                stops = route.stops.len(),
+                "Route complete"
+            );
         }
         Ok(updated)
     }

@@ -24,6 +24,8 @@ pub enum ProblemReason {
     /// No location in the building could ever take it (too big, too heavy, wrong temperature,
     /// hazmat with no cage...).
     NoCompatibleLocation,
+    /// Stow has no catalog record for it (no size or weight), so it can't choose a bin.
+    UnknownProduct,
 }
 
 /// Units of a SKU have been taken to Problem Solve instead of continuing through the flow.

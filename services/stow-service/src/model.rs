@@ -20,6 +20,11 @@ pub struct Bin {
     /// pick when it has taken the last unit of a SKU, so the SKU can leave `skus`.
     #[serde(default)]
     pub contents: HashMap<String, i64>,
+    /// Space each SKU's units took when they were stowed, keyed like `contents`. A pick gives
+    /// back its share of this, not the product's current size, so a catalog change to a
+    /// product's dimensions can't make the bin's totals drift.
+    #[serde(default)]
+    pub space: HashMap<String, Footprint>,
     /// False once the bin is removed from the layout. Inactive bins are never chosen for stow.
     pub active: bool,
 }
@@ -33,6 +38,7 @@ impl Bin {
             used_weight_g: 0,
             skus: Vec::new(),
             contents: HashMap::new(),
+            space: HashMap::new(),
             active: true,
         }
     }
@@ -42,6 +48,27 @@ impl Bin {
         let by_volume = (self.spec.usable_volume_mm3 - self.used_volume_mm3) / item.volume_mm3;
         let by_weight = (self.spec.max_weight_g - self.used_weight_g) / item.weight_g;
         by_volume.min(by_weight).max(0)
+    }
+}
+
+/// Volume and weight taken up in a bin by one SKU's units.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Footprint {
+    pub volume_mm3: i64,
+    pub weight_g: i64,
+}
+
+impl Footprint {
+    /// The share of this footprint that `units` of `held` units take up. Taking the last units
+    /// gives back everything, so rounding never leaves space behind.
+    pub fn share(self, units: i64, held: i64) -> Self {
+        if held <= 0 || units >= held {
+            return self;
+        }
+        Self {
+            volume_mm3: self.volume_mm3 * units / held,
+            weight_g: self.weight_g * units / held,
+        }
     }
 }
 
@@ -222,11 +249,11 @@ impl StowTote {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use common_layout::LocationKind;
 
-    fn bin(usable_volume_mm3: i64, max_weight_g: i64) -> Bin {
+    pub(crate) fn bin(usable_volume_mm3: i64, max_weight_g: i64) -> Bin {
         Bin::from_spec(&BinSpec {
             id: "B".into(),
             floor: "1".into(),
@@ -276,5 +303,24 @@ mod tests {
         assert_eq!(b.units_that_fit(&item(100, 1)), 2);
         b.used_volume_mm3 = 1_200; // over capacity after a layout change
         assert_eq!(b.units_that_fit(&item(100, 1)), 0);
+    }
+
+    #[test]
+    fn picks_give_back_their_share_of_the_stowed_space() {
+        let stowed = Footprint {
+            volume_mm3: 1_000,
+            weight_g: 300,
+        };
+        // 3 of 10 units: 30% of what was stowed, whatever the catalog now says.
+        assert_eq!(
+            stowed.share(3, 10),
+            Footprint {
+                volume_mm3: 300,
+                weight_g: 90
+            }
+        );
+        // The last units take everything with them, rounding and all.
+        assert_eq!(stowed.share(3, 3), stowed);
+        assert_eq!(stowed.share(5, 3), stowed);
     }
 }

@@ -93,13 +93,25 @@ impl Popularity {
             .filter(|p| p.category.as_deref() == Some("large_appliance"))
             .map(|p| p.sku)
             .collect();
-        let large_skus: HashSet<u64> = products.iter().filter(|p| is_large(p)).map(|p| p.sku).collect();
+        let large_skus: HashSet<u64> = products
+            .iter()
+            .filter(|p| is_large(p))
+            .map(|p| p.sku)
+            .collect();
         let ordinary = Ranked::new(
-            products.iter().filter(|p| !is_large(p)).map(|p| p.sku).collect(),
+            products
+                .iter()
+                .filter(|p| !is_large(p))
+                .map(|p| p.sku)
+                .collect(),
             1.0,
         );
         let large = Ranked::new(
-            products.iter().filter(|p| is_large(p)).map(|p| p.sku).collect(),
+            products
+                .iter()
+                .filter(|p| is_large(p))
+                .map(|p| p.sku)
+                .collect(),
             0.5,
         );
         if ordinary.skus.is_empty() {
@@ -112,12 +124,17 @@ impl Popularity {
             (orders.large_items_per_day / per_day).clamp(0.0, 1.0)
         };
         let mean = |[lo, hi]: [u32; 2]| f64::from(lo + hi) / 2.0;
-        let ordinary_units = per_day * (1.0 - large_share) * mean(orders.lines) * mean(orders.units_per_line);
+        let ordinary_units =
+            per_day * (1.0 - large_share) * mean(orders.lines) * mean(orders.units_per_line);
         let large_units = per_day * large_share;
         let demand = ordinary
             .shares()
             .map(|(sku, share)| (sku, share * ordinary_units))
-            .chain(large.shares().map(|(sku, share)| (sku, share * large_units)))
+            .chain(
+                large
+                    .shares()
+                    .map(|(sku, share)| (sku, share * large_units)),
+            )
             .collect();
         Ok(Self {
             ordinary,

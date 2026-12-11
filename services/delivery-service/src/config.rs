@@ -168,7 +168,9 @@ impl DeliveryConfig {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("can't read {}: {e}", path.display()))?;
         let config: Self = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        config.check().map_err(|e| format!("{}: {e}", path.display()))?;
+        config
+            .check()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(config)
     }
 
@@ -189,7 +191,11 @@ impl DeliveryConfig {
             }
         }
         let v = &self.vans;
-        if v.usable_m3() <= 0.0 || v.max_weight_kg <= 0.0 || v.max_stops == 0 || v.max_route_hours <= 0.0 {
+        if v.usable_m3() <= 0.0
+            || v.max_weight_kg <= 0.0
+            || v.max_stops == 0
+            || v.max_route_hours <= 0.0
+        {
             return Err("van capacity must be positive".into());
         }
         let s = &self.schedule;

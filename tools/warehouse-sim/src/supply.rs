@@ -139,7 +139,11 @@ pub fn order(
         if cases_left == 0 {
             break;
         }
-        let per_case = if popularity.is_large(sku) { 1 } else { case_size(sku).max(1) };
+        let per_case = if popularity.is_large(sku) {
+            1
+        } else {
+            case_size(sku).max(1)
+        };
         let cases = ((short.max(1.0) / f64::from(per_case)).ceil() as u32).clamp(1, cases_left);
         cases_left -= cases;
         lines.push((sku, cases, per_case));
@@ -165,7 +169,8 @@ pub async fn restock(
     let (mut units, mut skus, mut short) = (0u64, 0usize, 0u64);
     for &(sku, per_day) in popularity.demand() {
         let days = rand::rng().random_range(reorder_days..=target_days);
-        let wanted = ((per_day * days).ceil() as u32).max(if popularity.is_large(sku) { 2 } else { 6 });
+        let wanted =
+            ((per_day * days).ceil() as u32).max(if popularity.is_large(sku) { 2 } else { 6 });
         let mut left = wanted;
         while left > 0 {
             match api
@@ -181,7 +186,12 @@ pub async fn restock(
                 }
                 Reply::Ok(p) => {
                     short += u64::from(left.max(p.no_space));
-                    tracing::warn!(sku, wanted, missing = left, "No room for all its opening stock");
+                    tracing::warn!(
+                        sku,
+                        wanted,
+                        missing = left,
+                        "No room for all its opening stock"
+                    );
                     break;
                 }
                 other => return Err(describe(&format!("opening stock for {sku}"), other)),
@@ -189,7 +199,12 @@ pub async fn restock(
         }
         skus += 1;
     }
-    tracing::info!(products = skus, units, no_room_for = short, "Building stocked");
+    tracing::info!(
+        products = skus,
+        units,
+        no_room_for = short,
+        "Building stocked"
+    );
     Ok(())
 }
 

@@ -71,7 +71,6 @@ pub struct OrderPlaced {
     pub delivery_address: Option<Address>,
 }
 
-
 impl DomainEvent for OrderPlaced {
     const EVENT_TYPE: &'static str = "OrderPlaced";
     const TOPIC: &'static str = topics::ORDER_PLACED;

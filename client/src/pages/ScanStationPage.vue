@@ -138,9 +138,15 @@ interface Done {
 /** What this station has done since the page was opened. */
 const history = ref<Done[]>([])
 
-const restowWarning = computed(
-  () => resolution.value === 'restow' && selected.value?.reason === 'no_compatible_location',
-)
+/** Why a restow would come straight back here, if it would. */
+const restowWarning = computed(() => {
+  if (resolution.value !== 'restow') return null
+  if (selected.value?.reason === 'no_compatible_location')
+    return 'No location in the layout can take this product, so a restow will come straight back here unless the layout has changed.'
+  if (selected.value?.reason === 'unknown_product')
+    return 'Stow has no catalog record for this product, so a restow will come straight back here until the catalog has it.'
+  return null
+})
 
 function confirm() {
   const problem = selected.value
@@ -351,7 +357,7 @@ const dims = computed(() => {
 
         <p v-if="restowWarning" class="flex gap-2 rounded-md bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400">
           <AlertTriangle class="mt-0.5 size-4 shrink-0" />
-          No location in the layout can take this product, so a restow will come straight back here unless the layout has changed.
+          {{ restowWarning }}
         </p>
 
         <div class="grid gap-2">

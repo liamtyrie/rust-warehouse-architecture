@@ -145,7 +145,11 @@ fn stop_key(a: &Address) -> String {
     format!(
         "{}|{}",
         postcode.to_uppercase(),
-        a.line1.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        a.line1
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
     )
 }
 
@@ -179,7 +183,8 @@ impl Load<'_> {
         let v = &self.config.vans;
         let volume: f64 = self.stops.iter().map(|d| d.volume_m3).sum::<f64>() + extra.volume_m3;
         let weight: f64 = self.stops.iter().map(|d| d.weight_kg).sum::<f64>() + extra.weight_kg;
-        if self.stops.len() + 1 > v.max_stops || volume > v.usable_m3() || weight > v.max_weight_kg {
+        if self.stops.len() + 1 > v.max_stops || volume > v.usable_m3() || weight > v.max_weight_kg
+        {
             return false;
         }
         let mut points: Vec<Point> = self.stops.iter().map(|d| d.point).collect();
@@ -333,9 +338,7 @@ pub fn plan(config: &DeliveryConfig, parcels: Vec<ParcelIn>, busy: &HashSet<Stri
             stops: vec![seed],
             config,
         };
-        left.sort_by(|a, b| {
-            haversine_km(from, a.point).total_cmp(&haversine_km(from, b.point))
-        });
+        left.sort_by(|a, b| haversine_km(from, a.point).total_cmp(&haversine_km(from, b.point)));
         left = load.fill(left);
         left.sort_by_key(|d| d.oldest);
         loads.push((from, load));
@@ -394,7 +397,11 @@ fn route(config: &DeliveryConfig, van: &str, area: &str, drafts: Vec<Draft>) -> 
             point: d.point,
             orders,
             packages: d.parcels.iter().map(|p| p.package_id.clone()).collect(),
-            tracking_numbers: d.parcels.iter().map(|p| p.tracking_number.clone()).collect(),
+            tracking_numbers: d
+                .parcels
+                .iter()
+                .map(|p| p.tracking_number.clone())
+                .collect(),
             services,
             leg_km: round2(leg_km),
             drive_mins: round2(leg_km / t.speed_kmh * 60.0),
@@ -486,7 +493,9 @@ fn two_opt(depot: Point, points: &[Point], tour: &mut [usize]) {
 /// with the arrival at least an hour (or a quarter of the window) inside its end is chosen.
 pub fn window(first_drop: f64, eta: f64, window: f64, step: f64) -> (f64, f64) {
     let margin = 60.0_f64.min(window / 4.0);
-    let k = ((eta - first_drop - window + margin) / step).ceil().max(0.0);
+    let k = ((eta - first_drop - window + margin) / step)
+        .ceil()
+        .max(0.0);
     let start = first_drop + k * step;
     (start, start + window)
 }
@@ -532,8 +541,14 @@ mod tests {
 
     #[test]
     fn distances() {
-        let mbro = Point { lat: 54.574, lon: -1.236 };
-        let toon = Point { lat: 54.972, lon: -1.613 };
+        let mbro = Point {
+            lat: 54.574,
+            lon: -1.236,
+        };
+        let toon = Point {
+            lat: 54.972,
+            lon: -1.613,
+        };
         let km = haversine_km(mbro, toon);
         assert!((48.0..54.0).contains(&km), "{km}");
         assert_eq!(haversine_km(mbro, mbro), 0.0);
@@ -546,7 +561,10 @@ mod tests {
         let a = position(ts5, "TS5 6AB");
         assert_eq!(a, position(ts5, "ts56ab"));
         assert_ne!(a, position(ts5, "TS5 6AD"));
-        let centre = Point { lat: ts5.lat, lon: ts5.lon };
+        let centre = Point {
+            lat: ts5.lat,
+            lon: ts5.lon,
+        };
         for pc in ["TS5 1AA", "TS5 4QQ", "TS5 7ZZ", "TS5 8LB"] {
             assert!(haversine_km(centre, position(ts5, pc)) <= ts5.radius_km + 0.05);
         }
@@ -638,7 +656,11 @@ mod tests {
         assert_eq!(mbro.stops.len(), 2);
         let other = plan.routes.iter().find(|r| r.van != "VAN-01").unwrap();
         // A neighbouring area's van (Middlesbrough's nearest: Redcar & Cleveland or Stockton).
-        assert!(["VAN-02", "VAN-04"].contains(&other.van.as_str()), "{}", other.van);
+        assert!(
+            ["VAN-02", "VAN-04"].contains(&other.van.as_str()),
+            "{}",
+            other.van
+        );
         assert_eq!(other.stops[0].packages, ["3"]);
         assert_eq!(other.stops[0].area, "Middlesbrough");
     }
@@ -689,11 +711,17 @@ mod tests {
 
     #[test]
     fn routes_visit_in_a_sensible_order() {
-        let depot = Point { lat: 54.0, lon: -1.0 };
+        let depot = Point {
+            lat: 54.0,
+            lon: -1.0,
+        };
         // Points on a line north of the depot, given shuffled: visited outwards in order.
         let points: Vec<Point> = [3, 0, 4, 1, 2]
             .iter()
-            .map(|&k| Point { lat: 54.1 + 0.05 * f64::from(k), lon: -1.0 })
+            .map(|&k| Point {
+                lat: 54.1 + 0.05 * f64::from(k),
+                lon: -1.0,
+            })
             .collect();
         let order = order_stops(depot, &points);
         let lats: Vec<f64> = order.iter().map(|&i| points[i].lat).collect();
@@ -701,10 +729,22 @@ mod tests {
 
         // 2-opt never makes the nearest-neighbour tour longer, and fixes a crossing.
         let square = [
-            Point { lat: 54.1, lon: -1.1 },
-            Point { lat: 54.2, lon: -0.9 },
-            Point { lat: 54.2, lon: -1.1 },
-            Point { lat: 54.1, lon: -0.9 },
+            Point {
+                lat: 54.1,
+                lon: -1.1,
+            },
+            Point {
+                lat: 54.2,
+                lon: -0.9,
+            },
+            Point {
+                lat: 54.2,
+                lon: -1.1,
+            },
+            Point {
+                lat: 54.1,
+                lon: -0.9,
+            },
         ];
         let crossed = [0, 1, 2, 3];
         let mut fixed = crossed;
@@ -729,7 +769,11 @@ mod tests {
         assert_eq!(r.stops[0].packages, ["1"]);
         let legs: f64 = r.stops.iter().map(|s| s.leg_km).sum();
         assert!((r.distance_km - legs - r.return_km).abs() < 0.02);
-        assert!(r.return_km > 40.0, "Whitby is a long way back: {}", r.return_km);
+        assert!(
+            r.return_km > 40.0,
+            "Whitby is a long way back: {}",
+            r.return_km
+        );
         let s = &r.stops[0];
         assert!((s.drive_mins - s.leg_km / 45.0 * 60.0).abs() < 0.02);
     }

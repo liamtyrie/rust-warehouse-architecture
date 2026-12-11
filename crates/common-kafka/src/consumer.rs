@@ -13,7 +13,9 @@ use rdkafka::ClientConfig;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-const MAX_BACKOFF: Duration = Duration::from_secs(5);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// Receive errors are logged at most this often while they last.
+const ERROR_LOG_EVERY: Duration = Duration::from_secs(10);
 
 /// Headers added to a message when it is dead-lettered. The original message's own headers are
 /// kept alongside them, so a replay can restore it exactly.
@@ -98,7 +100,7 @@ pub struct EventConsumer {
     handler: Box<dyn MessageHandler>,
     dead_letter: EventProducer,
     dead_letter_topic: String,
-    max_retries: u32,
+    retry_for: Duration,
 }
 
 impl EventConsumer {
@@ -121,7 +123,14 @@ impl EventConsumer {
             .set("auto.commit.interval.ms", "1000")
             .set("auto.offset.reset", "earliest")
             .set("session.timeout.ms", "6000")
-            .set("max.poll.interval.ms", "300000")
+            // Retrying a message (up to `retry_for`) happens between polls; allow for that plus
+            // a margin, or the broker would decide this consumer had died mid-retry.
+            .set(
+                "max.poll.interval.ms",
+                (config.retry_for + Duration::from_secs(120))
+                    .as_millis()
+                    .to_string(),
+            )
             // Incremental rebalancing: when an instance joins or leaves, only the partitions
             // that move are paused, instead of every consumer stopping everything.
             .set("partition.assignment.strategy", "cooperative-sticky")
@@ -140,13 +149,19 @@ impl EventConsumer {
             handler,
             dead_letter,
             dead_letter_topic: common_events::topics::dead_letter(topic),
-            max_retries: config.max_retries,
+            retry_for: config.retry_for,
         })
     }
 
     /// Consume until `shutdown` is cancelled (or a fatal error occurs).
     pub async fn start(&self, shutdown: &CancellationToken) -> KafkaResult<()> {
         let mut message_stream = self.consumer.stream();
+        // Receive errors (the broker unreachable, say) are reported by librdkafka, which
+        // reconnects by itself. During an outage it queues thousands of them ahead of the
+        // messages, so they're only summarised in the log, and passed over quickly: a long pause
+        // for each would leave the consumer hours behind once the broker is back.
+        let mut errors = 0_u64;
+        let mut last_logged: Option<tokio::time::Instant> = None;
 
         loop {
             let message_result = tokio::select! {
@@ -160,11 +175,24 @@ impl EventConsumer {
             let message = match message_result {
                 Ok(message) => message,
                 Err(e) => {
-                    tracing::error!("Error receiving message: {e}");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    errors += 1;
+                    if last_logged.is_none_or(|at| at.elapsed() >= ERROR_LOG_EVERY) {
+                        tracing::error!(
+                            errors,
+                            "Error receiving messages (errors since last report): {e}"
+                        );
+                        errors = 0;
+                        last_logged = Some(tokio::time::Instant::now());
+                    }
+                    // Just enough not to spin if the client fails every call.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                     continue;
                 }
             };
+            if last_logged.take().is_some() {
+                tracing::info!(unlogged_errors = errors, "Receiving messages again");
+                errors = 0;
+            }
 
             let key = message.key().unwrap_or_default();
             let payload = message.payload().unwrap_or_default();
@@ -228,12 +256,15 @@ impl EventConsumer {
     ) -> Outcome {
         let mut attempt = 0;
         let mut backoff = Duration::from_millis(100);
+        let started = tokio::time::Instant::now();
 
         loop {
             match self.handler.handle(key, payload).await {
                 Ok(()) => return Outcome::Handled,
                 Err(e) if !e.is_retryable() => return Outcome::GaveUp(e),
-                Err(e) if attempt + 1 >= self.max_retries => return Outcome::GaveUp(e),
+                Err(e) if started.elapsed() + backoff > self.retry_for => {
+                    return Outcome::GaveUp(e)
+                }
                 Err(e) => {
                     attempt += 1;
                     tracing::warn!("Attempt {attempt} failed, retrying in {backoff:?}: {e}");

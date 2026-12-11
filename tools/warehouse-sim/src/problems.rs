@@ -67,10 +67,19 @@ pub async fn solver(ctx: Ctx, n: u32) {
                 })
                 .map_or("dispose", |(r, _)| r);
             (choice, "Checked the damage")
+        } else if case.reason == "unknown_product" {
+            // Stow can't place it until the catalog has it; the supplier takes it back.
+            (
+                "return_to_vendor",
+                "Not in the catalog; back to the supplier",
+            )
         } else if restowed.get(&case.sku).copied().unwrap_or(0) == 0 {
             ("restow", "Found room; back to stow")
         } else {
-            ("return_to_vendor", "Still no room after a restow; back to the supplier")
+            (
+                "return_to_vendor",
+                "Still no room after a restow; back to the supplier",
+            )
         };
         match ctx
             .api

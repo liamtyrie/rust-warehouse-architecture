@@ -5,14 +5,17 @@
 //!   two-person large-item partner at `DOOR-02`.
 //! - Consumes `OrderPlaced` for the delivery services customers chose (installation,
 //!   recycling), so each large item's package says what the crew is to do.
-//! - A trailer leaves when it's full, when it has been at the door for the departure interval,
-//!   or when someone sends it early (`POST /api/trailers/{id}/depart`). When an order's last
+//! - A trailer leaves when it's full, or when someone sends it early
+//!   (`POST /api/trailers/{id}/depart`), or else: an Amazon Logistics trailer when it has been
+//!   at the door for the departure interval; the partner's trailer at the next of its scheduled
+//!   times, local time (the nightly trunk to their hub, 20:00 by default). When an order's last
 //!   package leaves, `OrderShipped` is published.
 //!
 //! Subcommands: `setup` (indexes, topics; run once as a Job) and `run` (the default).
 //! Environment: `HEALTH_PORT` (default 8100), `TRAILER_CAPACITY` (packages per Amazon Logistics
-//! trailer, default 150), `TWO_PERSON_CAPACITY` (large items per partner trailer, default 26),
-//! `TRAILER_DEPARTURE_SECS` (default 300), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
+//! trailer, default 150), `TWO_PERSON_CAPACITY` (large items per partner trailer, default 150),
+//! `TRAILER_DEPARTURE_SECS` (default 300), `TWO_PERSON_DEPARTS` (comma-separated local times,
+//! default "20:00"), `SITE_TIMEZONE` (default Europe/London), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
 
 mod api;
 mod dock;
@@ -145,10 +148,13 @@ async fn run() -> Result<(), BoxError> {
     let kafka = KafkaConfig::from_env();
     let settings = Settings {
         capacity: env_or("TRAILER_CAPACITY", 150_u32).max(1),
-        two_person_capacity: env_or("TWO_PERSON_CAPACITY", 26_u32).max(1),
+        two_person_capacity: env_or("TWO_PERSON_CAPACITY", 150_u32).max(1),
         departure_after: Duration::from_secs(env_or("TRAILER_DEPARTURE_SECS", 300_u64).max(1)),
+        two_person_departs: common_runtime::site_time::parse_times(
+            &std::env::var("TWO_PERSON_DEPARTS").unwrap_or_else(|_| "20:00".into()),
+        )?,
     };
-    let dock = Dock::new(outbox.clone(), settings);
+    let dock = Dock::new(outbox.clone(), settings.clone());
 
     let producer = EventProducer::new(&kafka)?;
     let relay = OutboxRelay::new(outbox.clone(), producer.clone(), RelayConfig::default());
@@ -185,6 +191,7 @@ async fn run() -> Result<(), BoxError> {
         capacity = settings.capacity,
         two_person_capacity = settings.two_person_capacity,
         departure_secs = settings.departure_after.as_secs(),
+        two_person_departs = ?settings.two_person_departs.iter().map(|t| t.format("%H:%M").to_string()).collect::<Vec<_>>(),
         "Ship service started"
     );
 

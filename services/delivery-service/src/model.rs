@@ -95,6 +95,17 @@ pub struct Parcel {
     /// When it reached the hub; the planner takes the oldest first. Kept after a failed
     /// attempt, so a redelivery goes ahead of newer parcels.
     pub waiting_since: Option<DateTime>,
+    /// Unloaded at the hub. A parcel on tonight's trunk can be planned onto a route before it
+    /// gets there, but the van can't leave without it.
+    #[serde(default)]
+    pub at_hub: bool,
+    /// The day it's booked for, "YYYY-MM-DD", and the window the customer was given.
+    #[serde(default)]
+    pub delivery_date: Option<String>,
+    #[serde(default)]
+    pub window_start: Option<DateTime>,
+    #[serde(default)]
+    pub window_end: Option<DateTime>,
     pub delivered_at: Option<DateTime>,
     #[serde(default)]
     pub installed: bool,
@@ -134,6 +145,9 @@ pub struct Stop {
     /// 1, 2, 3...: the order the crew visits in, which customers see.
     pub seq: u32,
     pub address: Address,
+    /// The area the address is in: another van's when this van took its overflow.
+    #[serde(default)]
+    pub area: Option<String>,
     pub lat: f64,
     pub lon: f64,
     pub orders: Vec<String>,
@@ -143,6 +157,13 @@ pub struct Stop {
     pub leg_km: f64,
     pub drive_mins: f64,
     pub service_mins: f64,
+    /// When the plan has the crew arriving, and the window the customer was given.
+    #[serde(default)]
+    pub eta: Option<DateTime>,
+    #[serde(default)]
+    pub window_start: Option<DateTime>,
+    #[serde(default)]
+    pub window_end: Option<DateTime>,
     pub status: StopStatus,
     pub completed_at: Option<DateTime>,
     #[serde(default)]
@@ -152,15 +173,22 @@ pub struct Stop {
     pub reason: Option<String>,
 }
 
-/// A van's day: its stops in order. `_id` is the route id.
+/// A van's day: its stops in order. `_id` is the route id. A van has one route a day (a
+/// unique index): the crew goes out once, and comes back when every stop is done.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Route {
     #[serde(rename = "_id")]
     pub route_id: String,
     pub van: String,
     pub area: String,
+    /// The day it's for, "YYYY-MM-DD" (local).
+    #[serde(default)]
+    pub delivery_date: String,
+    /// When the crew should leave the hub to reach stop 1 at the first-drop time.
+    #[serde(default)]
+    pub depart_at: Option<DateTime>,
     pub status: RouteStatus,
-    /// True until it's complete: a van has one active route at a time (a unique index).
+    /// True until it's complete.
     pub active: bool,
     pub crew: Option<String>,
     pub stops: Vec<Stop>,

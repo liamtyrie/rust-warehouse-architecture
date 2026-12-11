@@ -330,6 +330,81 @@ impl StowHandler {
     }
 }
 
+/// What an opening-stock request put away.
+#[derive(Debug, serde::Serialize)]
+pub struct OpeningStock {
+    pub sku: u64,
+    pub placed: u32,
+    pub bins: usize,
+    /// Units that couldn't be placed because nothing has room (or nothing can take them).
+    pub no_space: u32,
+}
+
+impl StowHandler {
+    /// Put opening stock straight into bins, as a stock count when a building opens would:
+    /// up to `quantity` units into at most 25 bins, each put-away recorded and published as
+    /// `ItemStowed` (so inventory books it) in the caller's transaction. Ask again for the rest.
+    pub async fn opening_stock(
+        &self,
+        uow: &mut UnitOfWork,
+        sku: u64,
+        quantity: u32,
+    ) -> Result<OpeningStock, StowError> {
+        let product = self
+            .products
+            .find_one(doc! { "_id": sku as i64 })
+            .session(uow.session())
+            .await?
+            .ok_or(StowError::UnknownProduct(sku))?;
+        let allocation = bins::allocate(
+            &self.bins,
+            &self.bays,
+            uow.session(),
+            &Item::from(&product),
+            quantity,
+            25,
+        )
+        .await?;
+        let correlation_id = Uuid::new_v4().to_string();
+        let now = Utc::now();
+        let mut placed = 0;
+        for (bin_id, units) in &allocation.placements {
+            let stowed = ItemStowed {
+                stow_id: Uuid::new_v4().to_string(),
+                receipt_id: "OPENING-STOCK".into(),
+                sku,
+                quantity: *units,
+                bin_id: bin_id.clone(),
+                stowed_at: now,
+            };
+            self.stowed_items
+                .insert_one(StowedItem {
+                    stow_id: stowed.stow_id.clone(),
+                    receipt_id: stowed.receipt_id.clone(),
+                    sku,
+                    quantity: *units,
+                    bin_id: bin_id.clone(),
+                    stowed_at: DateTime::from_millis(now.timestamp_millis()),
+                    correlation_id: correlation_id.clone(),
+                    stower_id: Some("OPENING".into()),
+                    tote_id: None,
+                })
+                .session(uow.session())
+                .await?;
+            let mut event = EventEnvelope::new(stowed);
+            event.correlation_id = correlation_id.clone();
+            uow.publish(&event).await?;
+            placed += units;
+        }
+        Ok(OpeningStock {
+            sku,
+            placed,
+            bins: allocation.placements.len(),
+            no_space: allocation.shortfall.map_or(0, |s| s.units),
+        })
+    }
+}
+
 /// The tote a receipt went into. Receipts from before totes were tracked each get their own.
 fn tote_for(received: &ItemsReceived) -> String {
     match &received.tote_id {

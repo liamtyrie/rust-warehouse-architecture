@@ -67,3 +67,27 @@ export function hoursMins(mins: number | null | undefined) {
 export const km = (n: number | null | undefined) => (n == null ? '–' : `${n.toFixed(1)} km`)
 
 export const oneLine = (a: Address) => `${a.name}, ${a.line1}, ${a.town} ${a.postcode}`
+
+/** The site's clock: schedules and windows are UK times, whatever the browser's zone. */
+const SITE_TZ = 'Europe/London'
+
+/** "14:00" in the site's time. */
+export function hhmm(iso: string | null | undefined) {
+  if (!iso) return '–'
+  return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: SITE_TZ })
+}
+
+/** "12:00–16:00". */
+export function windowLabel(start: string | null | undefined, end: string | null | undefined) {
+  return start && end ? `${hhmm(start)}–${hhmm(end)}` : '–'
+}
+
+/** "Today", "Tomorrow", or "Thu 10 Dec", for a "YYYY-MM-DD" delivery date. */
+export function dayLabel(date: string | null | undefined) {
+  if (!date) return '–'
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: SITE_TZ })
+  const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString('en-CA', { timeZone: SITE_TZ })
+  if (date === today) return 'Today'
+  if (date === tomorrow) return 'Tomorrow'
+  return new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+}

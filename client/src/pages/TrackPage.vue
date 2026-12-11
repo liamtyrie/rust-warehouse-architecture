@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useTracking } from '@/composables/queries'
-import { parcelStatusLabel, parcelStatusTone } from '@/lib/delivery'
+import { dayLabel, parcelStatusLabel, parcelStatusTone, windowLabel } from '@/lib/delivery'
 import { dateTime, fmt } from '@/lib/format'
 import { shortId } from '@/lib/orders'
 import { serviceLabel, serviceTone } from '@/lib/outbound'
@@ -39,13 +39,15 @@ const notFound = computed(() => query.value !== '' && tracking.data.value === nu
 function headline(p: TrackedParcel): string {
   switch (p.status) {
     case 'in_transit':
-      return 'On its way from the fulfilment centre to the delivery hub in Teesside.'
+      return 'On its way from the fulfilment centre to the delivery hub in Teesside. You’ll get a delivery window the evening before.'
     case 'at_depot':
       return p.attempts
-        ? 'Back at the delivery hub after a failed attempt. It will go out again on a later route.'
-        : 'At the delivery hub, waiting to be planned onto a van’s route.'
+        ? 'Back at the delivery hub after a failed attempt. You’ll get a new window the evening before it comes out again.'
+        : 'At the delivery hub. You’ll get a delivery window the evening before.'
     case 'planned':
-      return `Stop ${p.stop ?? '?'} of ${p.stops_total ?? '?'} on ${p.van ?? 'the van'}’s next route. The van hasn’t left the hub yet.`
+      return booked(p)
+        ? `${booked(p)}. You’re stop ${p.stop ?? '?'} of ${p.stops_total ?? '?'}; the van hasn’t left the hub yet.`
+        : `Stop ${p.stop ?? '?'} of ${p.stops_total ?? '?'} on ${p.van ?? 'the van'}’s next route. The van hasn’t left the hub yet.`
     case 'out_for_delivery': {
       const where = `You’re stop ${p.stop ?? '?'} of ${p.stops_total ?? '?'}`
       if (p.stops_ahead === 0) return `${where}, and you’re next${minutes(p)}.`
@@ -58,6 +60,14 @@ function headline(p: TrackedParcel): string {
     case 'exception':
       return 'We can’t deliver this parcel. Customer services will be in touch.'
   }
+}
+
+/** "Arriving tomorrow between 12:00 and 16:00", or "Arriving on Thu 10 Dec between...". */
+function booked(p: TrackedParcel) {
+  if (!p.delivery_date || !p.window_start || !p.window_end) return ''
+  const day = dayLabel(p.delivery_date)
+  const when = day === 'Today' || day === 'Tomorrow' ? day.toLowerCase() : `on ${day}`
+  return `Arriving ${when} between ${windowLabel(p.window_start, p.window_end).replace('–', ' and ')}`
 }
 
 const minutes = (p: TrackedParcel) =>
@@ -162,6 +172,9 @@ const dot: Record<string, string> = {
           </Badge>
         </CardTitle>
         <p class="text-lg leading-snug font-medium">{{ headline(p) }}</p>
+        <p v-if="p.status === 'out_for_delivery' && p.window_start" class="text-muted-foreground flex items-center gap-1 text-sm">
+          <Clock class="size-4" /> Your window: {{ windowLabel(p.window_start, p.window_end) }}
+        </p>
       </CardHeader>
       <CardContent class="grid gap-6 md:grid-cols-2">
         <div class="space-y-4">

@@ -1,6 +1,6 @@
 //! Large-item delivery: customers' addresses, the linehaul driver taking each two-person
-//! trailer to the partner's hub, the hub planning the day's routes, and the van crews driving
-//! them stop by stop.
+//! trailer to the partner's hub, and the van crews driving their route stop by stop. The hub
+//! plans the routes itself (delivery-service, each evening for the next day).
 
 use std::collections::HashMap;
 
@@ -15,6 +15,14 @@ use crate::sim::{setback, vary, Ctx, Reply, Stats, DAY};
 #[derive(Deserialize)]
 struct AreasFile {
     areas: Vec<AreaEntry>,
+    #[serde(default)]
+    overflow: OverflowEntry,
+}
+
+#[derive(Deserialize, Default)]
+struct OverflowEntry {
+    #[serde(default)]
+    adhoc_vans: usize,
 }
 
 #[derive(Deserialize)]
@@ -51,7 +59,8 @@ const STREETS: [&str; 16] = [
 /// Letters UK postcodes use in the inward code.
 const INWARD_LETTERS: &[u8] = b"ABDEFGHJLNPQRSTUWXYZ";
 
-/// The delivery areas, as the simulation needs them: the vans, and where customers live.
+/// The delivery areas, as the simulation needs them: the vans (each area's, then the ad hoc
+/// ones), and where customers live.
 pub struct Areas {
     pub vans: Vec<String>,
     districts: Vec<(String, String)>,
@@ -73,8 +82,9 @@ impl Areas {
         if districts.is_empty() || total <= 0.0 {
             return Err(format!("{path}: no districts"));
         }
+        let adhoc = (1..=file.overflow.adhoc_vans).map(|n| format!("ADHOC-{n:02}"));
         Ok(Self {
-            vans: file.areas.into_iter().map(|a| a.van).collect(),
+            vans: file.areas.into_iter().map(|a| a.van).chain(adhoc).collect(),
             districts,
             cumulative,
         })
@@ -191,49 +201,11 @@ pub async fn linehaul_driver(ctx: Ctx) {
     }
 }
 
-/// Plans the day's routes at the hub at the configured times.
-pub async fn planner(ctx: Ctx) {
-    let Some(d) = &ctx.config.delivery else { return };
-    let url = format!("{}/api/routes/plan", ctx.config.apis.delivery);
-    loop {
-        let next = d
-            .plan_at
-            .iter()
-            .map(|t| until(&ctx, t))
-            .fold(f64::INFINITY, f64::min);
-        if !next.is_finite() || !ctx.clock.wait(next).await {
-            return;
-        }
-        loop {
-            match ctx.api.post::<serde_json::Value>(&url, &json!({})).await {
-                Reply::Ok(plan) => {
-                    let routes = plan["routes"].as_array().map_or(0, Vec::len);
-                    Stats::add(&ctx.stats.routes_planned, routes as u64);
-                    tracing::info!(
-                        time = ctx.clock.label(),
-                        routes,
-                        stops = plan["routes"]
-                            .as_array()
-                            .map_or(0, |r| r.iter().filter_map(|r| r["stops_total"].as_u64()).sum::<u64>()),
-                        held = plan["held"].as_array().map_or(0, Vec::len),
-                        "Routes planned"
-                    );
-                    break;
-                }
-                other => {
-                    if !setback(&ctx, "planner", "Couldn't plan routes", other).await {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct Route {
     route_id: String,
-    status: String,
+    /// When to leave the hub to reach stop 1 at the first drop.
+    depart_at: Option<chrono::DateTime<chrono::Utc>>,
     planned_mins: f64,
     stops: Vec<Stop>,
 }
@@ -259,9 +231,9 @@ impl Route {
     }
 }
 
-/// A van's two-person crew: loads the van with its planned route, drives to each stop in
-/// order, delivers (fitting the new appliance and taking the old one when ordered), and
-/// drives back.
+/// A van's two-person crew. They clock in, load the van with today's route, leave when the
+/// plan says (to reach stop 1 at the first drop), drive to each stop in order, deliver (fitting
+/// the new appliance and taking the old one when ordered), and drive back. One route a day.
 pub async fn van_crew(ctx: Ctx, van: String) {
     let Some(d) = &ctx.config.delivery else { return };
     let api = &ctx.config.apis.delivery;
@@ -270,7 +242,7 @@ pub async fn van_crew(ctx: Ctx, van: String) {
         time_of_day(&d.crew_start).unwrap_or(0.0),
         time_of_day(&d.crew_end).unwrap_or(DAY),
     );
-    let on_shift = |t: f64| {
+    let in_hours = |t: f64| {
         if start <= end {
             (start..end).contains(&t)
         } else {
@@ -279,65 +251,41 @@ pub async fn van_crew(ctx: Ctx, van: String) {
     };
     loop {
         // A route already out (the simulation restarted mid-route) is carried on with.
-        let mut route = None;
-        for status in ["out", "planned"] {
-            if status == "planned" && !on_shift(ctx.clock.time_of_day()) {
-                break;
-            }
-            match ctx
-                .api
-                .get::<Vec<Route>>(&format!("{api}/api/routes?van={van}&status={status}&limit=1"))
-                .await
-            {
-                Reply::Ok(mut rows) if !rows.is_empty() => {
-                    route = rows.pop();
-                    break;
+        let out = match ctx
+            .api
+            .get::<Vec<Route>>(&format!("{api}/api/routes?van={van}&status=out&limit=1"))
+            .await
+        {
+            Reply::Ok(mut rows) => rows.pop(),
+            other => {
+                if !setback(&ctx, &crew, "Couldn't see the van's route", other).await {
+                    return;
                 }
-                Reply::Ok(_) => {}
-                other => {
-                    if !setback(&ctx, &crew, "Couldn't see the van's route", other).await {
-                        return;
-                    }
-                }
+                continue;
             }
-        }
-        let Some(mut route) = route else {
-            if !ctx.clock.wait(600.0).await {
-                return;
-            }
-            continue;
         };
-        if route.status == "planned" {
-            if !ctx.clock.wait(vary(d.load_van_mins * 60.0)).await {
-                return;
-            }
-            match ctx
-                .api
-                .post::<Route>(
-                    &format!("{api}/api/routes/{}/start", route.route_id),
-                    &json!({ "crew": crew }),
-                )
-                .await
-            {
-                Reply::Ok(started) => {
-                    tracing::info!(
-                        time = ctx.clock.label(),
-                        van,
-                        route_id = started.route_id,
-                        stops = started.stops.len(),
-                        "Van out for delivery"
-                    );
-                    route = started;
-                }
-                Reply::Refused(StatusCode::CONFLICT, _) => continue,
-                other => {
-                    if !setback(&ctx, &crew, "Couldn't start the route", other).await {
+        let mut route = match out {
+            Some(route) => route,
+            None => {
+                if !in_hours(ctx.clock.time_of_day()) {
+                    if !ctx.clock.wait(until(&ctx, &d.crew_start)).await {
                         return;
                     }
                     continue;
                 }
+                match go_out(&ctx, &van, &crew, end).await {
+                    Some(Some(route)) => route,
+                    // Nothing to take out today: back tomorrow.
+                    Some(None) => {
+                        if !ctx.clock.wait(until(&ctx, &d.crew_start)).await {
+                            return;
+                        }
+                        continue;
+                    }
+                    None => return,
+                }
             }
-        }
+        };
         while let Some(stop) = route.next() {
             if !ctx.clock.wait(vary(stop.drive_mins * 60.0)).await {
                 return;
@@ -391,6 +339,86 @@ pub async fn van_crew(ctx: Ctx, van: String) {
             tracing::info!(time = ctx.clock.label(), van, route_id = route.route_id, "Route done, heading back");
             if !ctx.clock.wait(vary(route.return_mins() * 60.0)).await {
                 return;
+            }
+            tracing::info!(time = ctx.clock.label(), van, "Back at the hub; done for the day");
+        }
+        // One route a day: back in tomorrow.
+        if !ctx.clock.wait(until(&ctx, &d.crew_start)).await {
+            return;
+        }
+    }
+}
+
+/// Today's route for the van: load it, wait for the departure time, and set off. `Some(None)`
+/// if there's no route today or it can't leave before `crew_end` (its parcels never reached
+/// the hub); `None` if the simulation is stopping.
+async fn go_out(ctx: &Ctx, van: &str, crew: &str, crew_end: f64) -> Option<Option<Route>> {
+    let Some(d) = &ctx.config.delivery else { return Some(None) };
+    let api = &ctx.config.apis.delivery;
+    let today = ctx.clock.date();
+    let route = loop {
+        match ctx
+            .api
+            .get::<Vec<Route>>(&format!(
+                "{api}/api/routes?van={van}&status=planned&date={today}&limit=1"
+            ))
+            .await
+        {
+            Reply::Ok(mut rows) => break rows.pop(),
+            other => {
+                if !setback(ctx, crew, "Couldn't see the van's route", other).await {
+                    return None;
+                }
+            }
+        }
+    };
+    let Some(route) = route else {
+        tracing::info!(time = ctx.clock.label(), van, "No route today");
+        return Some(None);
+    };
+    if !ctx.clock.wait(vary(d.load_van_mins * 60.0)).await {
+        return None;
+    }
+    if let Some(depart) = route.depart_at {
+        let wait = ctx.clock.until(depart);
+        if wait > 0.0 && !ctx.clock.wait(wait).await {
+            return None;
+        }
+    }
+    loop {
+        match ctx
+            .api
+            .post::<Route>(
+                &format!("{api}/api/routes/{}/start", route.route_id),
+                &json!({ "crew": crew }),
+            )
+            .await
+        {
+            Reply::Ok(started) => {
+                tracing::info!(
+                    time = ctx.clock.label(),
+                    van,
+                    route_id = started.route_id,
+                    stops = started.stops.len(),
+                    "Van out for delivery"
+                );
+                return Some(Some(started));
+            }
+            // Parcels not at the hub yet (the trunk's late), or it's already gone.
+            Reply::Refused(StatusCode::CONFLICT, message) => {
+                if ctx.clock.date() != today || ctx.clock.time_of_day() >= crew_end {
+                    tracing::warn!(time = ctx.clock.label(), van, "Route never left: {message}");
+                    return Some(None);
+                }
+                tracing::info!(time = ctx.clock.label(), van, "Waiting to leave: {message}");
+                if !ctx.clock.wait(900.0).await {
+                    return None;
+                }
+            }
+            other => {
+                if !setback(ctx, crew, "Couldn't start the route", other).await {
+                    return None;
+                }
             }
         }
     }

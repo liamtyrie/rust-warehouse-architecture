@@ -109,8 +109,8 @@ shelves = [
 # delivery partner.
 [[layout.floors.zones]]
 name = "large_items"
-aisles = ["LGA", "LGB"]
-bays = { from = "01", to = "20" }
+aisles = ["LGA", "LGB", "LGC", "LGD", "LGE", "LGF"]
+bays = { from = "01", to = "30" }
 shelves = [
   { label = "F", type = "floor_lane" },
 ]

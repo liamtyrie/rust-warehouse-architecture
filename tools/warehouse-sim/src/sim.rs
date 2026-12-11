@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::{NaiveDate, NaiveTime, Timelike, Utc};
+use common_runtime::site_time::{local_date, local_time};
 use rand::RngExt;
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
@@ -14,21 +16,31 @@ use crate::config::{SimConfig, Staff};
 
 pub const DAY: f64 = 86_400.0;
 
-/// Simulated time: real time multiplied by the speed factor, starting at a time of day.
+/// Simulated time, on the calendar: day 1 is the date the simulation started, in the site's
+/// local time (UK). Real time multiplied by the speed factor, from a start time of day; or, at
+/// speed 1 starting "now", the actual time, so everything the services stamp lines up with it
+/// (and it follows the clocks going forward and back).
 pub struct Clock {
     speed: f64,
     origin: Instant,
     /// Seconds since midnight of day 1 when the simulation started.
     start: f64,
+    day1: NaiveDate,
+    /// Real time: read the wall clock rather than counting from the start.
+    live: bool,
     stop: CancellationToken,
 }
 
 impl Clock {
-    pub fn new(speed: f64, start: f64, stop: CancellationToken) -> Self {
+    /// `start`: the time of day to start at, in seconds; `None` for now.
+    pub fn new(speed: f64, start: Option<f64>, stop: CancellationToken) -> Self {
+        let now = Utc::now();
         Self {
             speed,
             origin: Instant::now(),
-            start,
+            start: start.unwrap_or_else(|| secs_of(local_time(now))),
+            day1: local_date(now),
+            live: start.is_none() && speed == 1.0,
             stop,
         }
     }
@@ -37,13 +49,37 @@ impl Clock {
         self.speed
     }
 
-    /// Simulated seconds since the start of day 1.
+    pub fn live(&self) -> bool {
+        self.live
+    }
+
+    /// Simulated seconds since the start (midnight) of day 1.
     pub fn now(&self) -> f64 {
+        if self.live {
+            return self.secs_at(Utc::now());
+        }
         self.start + self.origin.elapsed().as_secs_f64() * self.speed
     }
 
+    /// Where a real instant falls on the simulation's calendar, in seconds since day 1 began.
+    /// In real time, simply when it happens; faster, it's read as that date and time of day.
+    pub fn secs_at(&self, at: chrono::DateTime<Utc>) -> f64 {
+        let days = (local_date(at) - self.day1).num_days() as f64;
+        days * DAY + secs_of(local_time(at))
+    }
+
+    /// Simulated seconds from now until a real instant (negative if it's passed).
+    pub fn until(&self, at: chrono::DateTime<Utc>) -> f64 {
+        self.secs_at(at) - self.now()
+    }
+
+    /// The simulated date today.
+    pub fn date(&self) -> NaiveDate {
+        self.day1 + chrono::Duration::days((self.now() / DAY).floor() as i64)
+    }
+
     pub fn time_of_day(&self) -> f64 {
-        self.now() % DAY
+        self.now().rem_euclid(DAY)
     }
 
     pub fn hour(&self) -> usize {
@@ -55,13 +91,12 @@ impl Clock {
         3600.0 - self.time_of_day() % 3600.0
     }
 
-    /// "Day 1 06:32".
+    /// "Wed 9 Dec 06:32".
     pub fn label(&self) -> String {
-        let now = self.now();
-        let t = (now % DAY) as u64;
+        let t = self.time_of_day() as u64;
         format!(
-            "Day {} {:02}:{:02}",
-            (now / DAY) as u64 + 1,
+            "{} {:02}:{:02}",
+            self.date().format("%a %-d %b"),
             t / 3600,
             t % 3600 / 60
         )
@@ -76,11 +111,21 @@ impl Clock {
     }
 
     /// Let `sim_secs` of simulated time pass. Returns false if the simulation is stopping.
+    ///
+    /// Long waits are slept in short steps against the clock, so a computer that goes to sleep
+    /// part-way (which pauses timers) catches up when it wakes rather than running late.
     pub async fn wait(&self, sim_secs: f64) -> bool {
-        let real = Duration::from_secs_f64((sim_secs / self.speed).max(0.0));
-        tokio::select! {
-            _ = tokio::time::sleep(real) => true,
-            _ = self.stop.cancelled() => false,
+        let until = self.now() + sim_secs.max(0.0);
+        loop {
+            let left = (until - self.now()) / self.speed;
+            if left <= 0.0 {
+                return !self.stopping();
+            }
+            let step = Duration::from_secs_f64(left.min(30.0));
+            tokio::select! {
+                _ = tokio::time::sleep(step) => {}
+                _ = self.stop.cancelled() => return false,
+            }
         }
     }
 
@@ -163,6 +208,9 @@ impl Api {
 /// Running totals, logged every simulated hour.
 #[derive(Default)]
 pub struct Stats {
+    pub cases_resolved: AtomicU64,
+    pub units_restowed: AtomicU64,
+    pub units_written_off: AtomicU64,
     pub trucks: AtomicU64,
     pub cases_unloaded: AtomicU64,
     pub cases_received: AtomicU64,
@@ -203,6 +251,9 @@ impl Stats {
             "totes_stowed": g(&self.totes_stowed),
             "units_stowed": g(&self.units_stowed),
             "units_to_problem_solve": g(&self.units_to_problem_solve),
+            "cases_resolved": g(&self.cases_resolved),
+            "units_restowed": g(&self.units_restowed),
+            "units_written_off": g(&self.units_written_off),
             "orders_placed": g(&self.orders_placed),
             "orders_refused": g(&self.orders_refused),
             "picks": g(&self.picks),
@@ -230,16 +281,18 @@ pub enum Role {
     Picker,
     Counter,
     Packer,
+    ProblemSolver,
 }
 
 impl Role {
-    pub const ALL: [Role; 6] = [
+    pub const ALL: [Role; 7] = [
         Role::Unloader,
         Role::Receiver,
         Role::Stower,
         Role::Picker,
         Role::Counter,
         Role::Packer,
+        Role::ProblemSolver,
     ];
 
     pub fn headcount(self, staff: &Staff) -> u32 {
@@ -250,6 +303,7 @@ impl Role {
             Role::Picker => staff.pickers,
             Role::Counter => staff.counters,
             Role::Packer => staff.packers,
+            Role::ProblemSolver => staff.problem_solvers,
         }
     }
 
@@ -262,6 +316,7 @@ impl Role {
             Role::Picker => format!("PK-{n:02}"),
             Role::Counter => format!("CT-{n:02}"),
             Role::Packer => format!("PA-{n:02}"),
+            Role::ProblemSolver => format!("PS-{n:02}"),
         }
     }
 }
@@ -271,15 +326,20 @@ pub struct Sim {
     pub clock: Clock,
     pub api: Api,
     pub stats: Stats,
+    /// What suppliers have sent that isn't in a bin yet.
+    pub pipeline: crate::supply::Pipeline,
 }
 
 pub type Ctx = Arc<Sim>;
 
 impl Sim {
-    /// Is worker `n` (from 1) of this role on shift now?
+    /// Is worker `n` (from 1) of this role on shift now, and not on a break?
     pub fn on_shift(&self, role: Role, n: u32) -> bool {
-        let (_, staff) = self.config.staff_at(self.clock.time_of_day());
-        n <= role.headcount(&staff)
+        let now = self.clock.time_of_day();
+        let Some(shift) = self.config.shift_at(now) else {
+            return false;
+        };
+        n <= role.headcount(&shift.staff) && !self.config.on_break(shift, now, n)
     }
 
     /// Wait until worker `n` is on shift. Returns false if the simulation is stopping.
@@ -303,4 +363,9 @@ pub async fn setback<T>(ctx: &Sim, who: &str, what: &str, reply: Reply<T>) -> bo
         Reply::Ok(_) | Reply::Nothing => {}
     }
     ctx.clock.idle().await
+}
+
+/// Seconds since midnight for a time of day.
+fn secs_of(t: NaiveTime) -> f64 {
+    f64::from(t.num_seconds_from_midnight()) + f64::from(t.nanosecond()) / 1e9
 }

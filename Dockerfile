@@ -54,6 +54,5 @@ ENV WAREHOUSE_CONFIG=/etc/warehouse/warehouse.toml \
     SIM_CONFIG=/etc/warehouse/warehouse-sim.toml \
     DELIVERY_CONFIG=/etc/warehouse/delivery.toml \
     CATALOG_CSV=/etc/warehouse/seed/products.csv \
-    INBOUND_CSV=/etc/warehouse/seed/inbound-stock.csv \
     LOG_FORMAT=json
 USER 10001

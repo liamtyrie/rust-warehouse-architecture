@@ -57,12 +57,12 @@ services/                  long-running processes
   delivery-service/        the two-person partner's hub: linehaul in, van routes by area, crews' stops, tracking
   warehouse-api/           read-only backend for the dashboard; also serves it
 tools/
-  warehouse-sim/           the whole building in scaled real time: trucks, staff on shifts, customers
+  warehouse-sim/           the whole building around the clock: trucks, staff on shifts, customers, vans
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
 config/warehouse.toml      the site layout (one file per warehouse)
-config/warehouse-sim.toml  the simulation: clock speed, truck and order curves, shifts, task durations
+config/warehouse-sim.toml  the simulation: clock, truck and order curves, shifts, breaks, task durations
 config/delivery.toml       large-item delivery: the hub, van capacity, and the areas' postcode districts
-seed/                      products.csv (catalog feed), inbound-stock.csv (delivery manifest)
+seed/                      products.csv (catalog feed)
 deploy/compose/            local MongoDB replica set, Kafka, Schema Registry, Kafka UI, Zipkin
 deploy/kind/               local Kubernetes: kind cluster, Kafka (Strimzi), MongoDB (operator), KEDA, up.sh
 deploy/helm/warehouse/     Helm chart for the services, setup Jobs and the simulation
@@ -189,7 +189,7 @@ When an order's last unit is picked, `OrderPicked` lists what's in each of its t
 
 **Installation and recycling.** Large appliances (catalog category `large_appliance`) can be ordered with the crew **installing** the new one and **taking the old one away for recycling**, as UK WEEE rules require retailers to offer. The customer chooses at checkout: `"services": ["installation", "recycling"]` on an order line. order-service refuses services on anything that isn't a large appliance (`422`). `OrderPlaced` carries the choices. ship-service keeps them and marks each large item's package with what the crew is to do at the address, so the Shipping page shows each partner trailer's installs and collections.
 
-`POST /api/pack-jobs/{order}/pack` stores the packages and publishes `OrderPacked` in one transaction. `ship-service` then loads each package onto the trailer at its carrier's door: `DOOR-01` for Amazon Logistics and `DOOR-02` for the two-person partner. A unique index keeps one loading trailer per carrier, and the first package after a departure opens a new one. A trailer leaves when it's full (`TRAILER_CAPACITY`, default 150 packages for Amazon; `TWO_PERSON_CAPACITY`, default 26 large items for the partner), when it has been at the door for `TRAILER_DEPARTURE_SECS` (default 300), or when someone dispatches it from the Shipping page. When an order's last package leaves, `OrderShipped` goes out with every package's trailer, and the order is `shipped`. Every load onto a trailer updates that trailer's document, so concurrent loads conflict and are retried. Counts stay exact, and a trailer never goes over capacity.
+`POST /api/pack-jobs/{order}/pack` stores the packages and publishes `OrderPacked` in one transaction. `ship-service` then loads each package onto the trailer at its carrier's door: `DOOR-01` for Amazon Logistics and `DOOR-02` for the two-person partner. A unique index keeps one loading trailer per carrier, and the first package after a departure opens a new one. A trailer leaves when it's full (`TRAILER_CAPACITY`, default 150 packages for Amazon; `TWO_PERSON_CAPACITY`, default 150 large items for the partner; on a busy day a full one goes early and another follows), or when someone dispatches it from the Shipping page. Otherwise an Amazon Logistics trailer leaves once it has been at the door for `TRAILER_DEPARTURE_SECS` (default 300), and the partner's trailer is the **nightly trunk** to their hub: it leaves at the next of `TWO_PERSON_DEPARTS` (default `20:00`, UK time; `SITE_TIMEZONE` for elsewhere). When an order's last package leaves, `OrderShipped` goes out with every package's trailer, and the order is `shipped`. Every load onto a trailer updates that trailer's document, so concurrent loads conflict and are retried. Counts stay exact, and a trailer never goes over capacity.
 
 ```
 units in totes = units in packages, per SKU, for every packed order
@@ -204,11 +204,20 @@ What happens to large items after their trailer leaves is under [Large-item deli
 
 ### Large-item delivery
 
-Amazon Logistics packages leave the model at the dock. Large items go one step further, the way they do with a partner like SBL. Amazon sends the partner's hub the day's large appliances, the hub sorts them into vans by area, and Amazon plans the route each van follows, so customers can see where they are in the queue.
+Amazon Logistics packages leave the model at the dock. Large items go one step further, the way they do with a partner like SBL. The day's large items go on the nightly trunk to the partner's hub. That evening the hub sorts them into vans by area for the next day, plans each van's route, and tells every customer their delivery window. The trailer is unloaded overnight. In the morning each crew loads its van and leaves so as to reach its first stop at 10:00 (nobody wants a fitter at 6am). It does its one route, and comes back when every stop is done.
+
+The hub's day is `[schedule]` in [`config/delivery.toml`](config/delivery.toml), in UK local time:
+
+| | Default | |
+|---|---|---|
+| Trunk leaves the building | 20:00 | ship-service's `TWO_PERSON_DEPARTS` |
+| Next day's routes planned | `plan_at` 20:30 | from the trunk's manifest and what's already at the hub; customers get their window |
+| First drop | `first_drop` 10:00 | each route's `depart_at` is this, less the drive to stop 1 |
+| Customer windows | `window_hours` 4, every `window_step_hours` 2 | 10:00–14:00, 12:00–16:00, ... |
 
 - **Addresses.** Orders take an optional delivery address: `"address": {"name", "line1", "town", "postcode"}`. order-service tidies it and checks that the postcode looks like a UK one (`400` if not). `OrderPlaced` carries it, and ship-service keeps it with the order's delivery services.
 - **The manifest.** When a trailer leaves, ship-service publishes `TrailerDeparted` (topic `shipping.trailer-departed`) in the same transaction as the departure. It lists every package on board with its tracking number, carton, size, weight, services and address: the carrier's paperwork. `delivery-service` books in the two-person trailers and ignores Amazon Logistics ones. Each parcel goes in as **in transit** to the hub.
-- **Linehaul.** `POST /api/linehaul/{trailer}/arrive` marks the trailer unloaded at the hub. A parcel whose postcode district is in one of the areas is now **at the hub**. One with no address, or a postcode outside the areas, goes to **exception** for a person to sort out.
+- **Linehaul.** `POST /api/linehaul/{trailer}/arrive` marks the trailer unloaded at the hub. A parcel whose postcode district is in one of the areas is now **at the hub** (or, if it was already planned from the manifest, stays on its route, now marked as at the hub). One with no address, or a postcode outside the areas, goes to **exception** for a person to sort out.
 - **Areas and vans.** [`config/delivery.toml`](config/delivery.toml) gives the hub (Teesside), the vans' capacity, and eight North East areas, one van each, as lists of real postcode districts:
 
   | Van | Area | Districts |
@@ -221,17 +230,20 @@ Amazon Logistics packages leave the model at the dock. Large items go one step f
   | VAN-06 | Durham & Bishop Auckland | DH1, DH2, DH6, DL5, DL14, DL16 |
   | VAN-07 | Sunderland | SR1–SR5 |
   | VAN-08 | Newcastle & Gateshead | NE1, NE3, NE4, NE6, NE8, NE9 |
+  | ADHOC-01, ADHOC-02 | Ad hoc | overflow from any area |
 
-- **Planning.** `POST /api/routes/plan` plans a route for every van that doesn't already have one. The planner is a pure function, unit-tested in [`planner.rs`](services/delivery-service/src/planner.rs):
+- **Planning.** delivery-service plans by itself at `plan_at` each evening, for the next day. If it was down then, it catches up when it's back, as long as that's before the first drop. `POST /api/routes/plan[?date=YYYY-MM-DD]` plans on demand: tomorrow by default, or today before the first drop. The parcels considered are those at the hub and those on a trailer on its way. Routes for that day that haven't left are planned again along with everything else (customers get their updated window), and a van whose route has left is busy. Each day planned is recorded (`plans`), which the dashboard shows. The planner is a pure function, unit-tested in [`planner.rs`](services/delivery-service/src/planner.rs):
   1. Each parcel's postcode district gives its area, and so its van.
   2. Parcels for the same address (postcode and first line) are **one stop**, even across orders.
-  3. The van takes its area's stops **oldest first while they fit**: by volume (20 m³ Luton box, 80% usable), weight (1,200 kg) and stops (20 a day). The rest are **held** for the next run, with the reason on the parcel (van full, van already out, too big for a van).
-  4. The stops are put in order: nearest neighbour from the hub, then **2-opt**, which reverses any stretch of the round trip that makes it shorter, so a route never crosses itself. A stop's position is its district's centre plus a fixed offset derived from the full postcode, so the same address always plots in the same place.
-  5. Each stop gets its road distance from the last one (straight line × 1.3), its driving time (45 km/h), and its time at the door: 10 minutes, plus 30 to install and 10 to disconnect and load the old appliance, when ordered.
-- **Routes.** A route is **planned**, then **out** (`POST /api/routes/{id}/start {"crew"}`), then **complete**. A unique index lets each van have only one active route. The crew reports each stop in order: `POST /api/routes/{id}/stops/{seq}/complete` with `{"outcome": "delivered", "installed": true, "recycled": true}` or `{"outcome": "failed", "reason": "no one home"}`. Only the next pending stop can be completed (`409` otherwise), and installed or recycled must have been ordered at that stop (`422`). A failed parcel goes back to the hub for the next plan, keeping its place in the queue ahead of newer arrivals. After three failed attempts (`timing.max_attempts`) it goes to exception, to be returned.
-- **Tracking.** `GET /api/tracking/{tracking number or order id}` gives each parcel's status, its van, and its stop: "stop 23 of 31; the crew is on stop 19, 4 stops away, about 70 minutes". It also has the full scan history (left the building, arrived at the hub, on VAN-01's route as stop 3 of 12, out for delivery, delivered and installed). It shows the town and postcode only, never the full address. Minutes are worked out at the plan's pace, so they stay right whatever speed the simulation runs at.
+  3. The van takes its area's stops **oldest first while they fit**. The vans are 3.5-tonne Lutons, which carry appliances and the furniture too big for Amazon's own vans (wardrobes, bed frames, mattresses, sofas). A van fits by volume (20 m³ box, 80% usable), weight (1,200 kg), stops (30) and the length of the crew's day (`vans.max_route_hours`, 10: driving there and back plus the time at every door).
+  4. **Overflow.** Stops that don't fit go, oldest first, to the nearest other vans with room (`overflow.neighbours`, 2, by distance between the areas' centres). On the route they show as "from Middlesbrough". What's still left goes on **ad hoc vans** (`overflow.adhoc_vans`, 2, named `ADHOC-01`…), each starting from the oldest stop left and taking the nearest stops that fit. Anything after that is **held** for the next plan, first in line, with the reason on the parcel (van full, van already out, too big for a van).
+  5. The stops are put in order: nearest neighbour from the hub, then **2-opt**, which reverses any stretch of the round trip that makes it shorter, so a route never crosses itself. A stop's position is its district's centre plus a fixed offset derived from the full postcode, so the same address always plots in the same place.
+  6. Each stop gets its road distance from the last one (straight line × 1.3), its driving time (45 km/h), and its time at the door: 10 minutes, plus 30 to install and 10 to disconnect and load the old appliance, when ordered.
+  7. **Times.** Counting from the departure, each stop gets a planned arrival, and the customer a window: the earliest 4-hour window that holds the arrival with at least an hour to spare. The parcel's history says "Delivery booked for Thu 10 Dec between 12:00 and 16:00 (VAN-03, stop 5 of 22)".
+- **Routes.** A route is for one day (`delivery_date`), and a unique index gives each van one route a day. It is **planned**, then **out** (`POST /api/routes/{id}/start {"crew"}`), then **complete**. It can't start before its day, or while any of its parcels still hasn't reached the hub (`409`, saying how many). The crew reports each stop in order: `POST /api/routes/{id}/stops/{seq}/complete` with `{"outcome": "delivered", "installed": true, "recycled": true}` or `{"outcome": "failed", "reason": "no one home"}`. Only the next pending stop can be completed (`409` otherwise), and installed or recycled must have been ordered at that stop (`422`). A failed parcel goes back to the hub for the next plan, keeping its place in the queue ahead of newer arrivals. After three failed attempts (`timing.max_attempts`) it goes to exception, to be returned.
+- **Tracking.** `GET /api/tracking/{tracking number or order id}` gives each parcel's status, its delivery day and window, its van, and its stop: "stop 23 of 31; the crew is on stop 19, 4 stops away, about 70 minutes". It also has the full scan history (left the building, arrived at the hub, on VAN-01's route as stop 3 of 12, out for delivery, delivered and installed). It shows the town and postcode only, never the full address. Minutes are worked out at the plan's pace, so they stay right whatever speed the simulation runs at.
 
-Each action (arrival, planning, start, a stop) is one MongoDB transaction, so a parcel's status always matches the route it's on: planning only claims parcels still at the hub. Other reads: `GET /api/depot/summary`, `/api/vans` (each van, its area, parcels waiting, and its route), `/api/routes`, `/api/routes/{id}`, `/api/linehaul`, and `/api/parcels?status=&van=&held=true&q=`.
+Each action (arrival, planning, start, a stop) is one MongoDB transaction, so a parcel's status always matches the route it's on: planning only claims parcels not yet on a route. Other reads: `GET /api/depot/summary`, `/api/vans` (each van, its area, parcels waiting, and its route), `/api/routes`, `/api/routes/{id}`, `/api/linehaul`, and `/api/parcels?status=&van=&held=true&q=`.
 
 ```
 parcels booked in for a trailer = packages on its manifest
@@ -264,6 +276,7 @@ cargo run -p warehouse-ops -- dlq list          # dead-letter topics: total / pe
 cargo run -p warehouse-ops -- dlq show inbound.items-received
 cargo run -p warehouse-ops -- dlq replay inbound.items-received [--up-to N] [--dry-run]
 cargo run -p warehouse-ops -- dlq skip inbound.items-received [--up-to N]
+cargo run -p warehouse-ops -- reset [--yes]     # empty the warehouse (see "Starting over")
 ```
 
 When a message is dead-lettered, its original headers are kept and the failure details are added (where it came from, which consumer group, the error, and when). `replay` puts pending messages back on the topic they came from, and `skip` marks them as handled without replaying. The tool records how far it has got with its own consumer group (`warehouse-ops.dlq`), so nothing is replayed twice by accident. A replayed message that fails again comes back as a new pending message, marked with where it was replayed from.
@@ -300,34 +313,49 @@ cargo run -p pack-service
 TRAILER_CAPACITY=25 TRAILER_DEPARTURE_SECS=60 cargo run -p ship-service   # small, frequent trailers
 cargo run -p delivery-service                                              # reads config/delivery.toml (DELIVERY_CONFIG)
 
-# Then open the building: trucks, staff on shifts and customers, in scaled real time
-# (see "The simulation" below). SIM_SPEED=60 runs a day in 24 minutes.
+# Stock the empty building, each product with 4 to 10 days of its demand, straight into bins
+# (needs the services running). Run once, after setup and import.
+cargo run -p warehouse-sim -- restock
+
+# Then open the building: trucks, staff on shifts and customers, on the real clock
+# (see "The simulation" below). Leave it running.
 cargo run -p warehouse-sim
-SIM_SPEED=60 SIM_HOURS=4 cargo run -p warehouse-sim   # four busy hours, quickly
+SIM_SPEED=60 SIM_START=06:00 SIM_HOURS=4 cargo run -p warehouse-sim   # four busy hours, quickly
 
 # Watch a topic
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
 ```
 
+**Starting over.** `warehouse-ops reset` lists every `warehouse_*` database, the warehouse's topics and its consumer groups; `--yes` removes them all (other groups on the broker, such as Schema Registry's, are left alone). Stop the services first, then run the setup commands, the catalog import and `warehouse-sim restock` again.
+
+```sh
+cargo run -p warehouse-ops -- reset          # what would be removed
+cargo run -p warehouse-ops -- reset --yes    # remove it
+```
+
 ### The simulation
 
-`warehouse-sim` runs the whole building from one file, [`config/warehouse-sim.toml`](config/warehouse-sim.toml). Nothing is dumped in at once: every task takes realistic time, and the building follows a day.
+`warehouse-sim` runs the whole building, 24 hours a day, from one file, [`config/warehouse-sim.toml`](config/warehouse-sim.toml). Nothing is dumped in at once: every task takes realistic time, and the building follows the day.
 
-- **A scaled clock.** Durations are real ones (15 s to pull a case off a truck, 30 s to walk to the next pick, 40 s plus 6 s a unit to pack an order), and each task varies by ±30%. `clock.speed` runs simulated time faster than real time: 1 is real time, 10 (the default) runs a day in 2.4 hours, and 60 runs one in 24 minutes. `clock.start` sets the time of day the run starts at (default 06:00), and `clock.hours` sets how long it runs.
-- **The day's rhythm.** Trucks arrive at an average rate for each hour of the day (`inbound.trucks_per_hour`, daytime only), each carrying 15 to 35 cases of a few products from the manifest. Customers order at a rate for each hour (`orders.per_hour`), quiet overnight and peaking in the evening, with a few best sellers and a long tail. Both are random (Poisson) arrivals, so they bunch up and thin out the way real ones do.
-- **Staff on shifts.** `[[shifts]]` say how many unloaders, receivers, stowers, pickers, counters and packers work each shift (Days, Lates and Nights by default). When a shift ends, its extra workers finish the task in hand and go home, so queues build and drain as staffing changes.
+- **Real time.** By default the simulation runs on the actual UK clock (`clock.speed = 1`, `clock.start = "now"`). It agrees with the times the services stamp, and follows the clocks going forward and back. Durations are real ones (15 s to pull a case off a truck, 30 s to walk to the next pick, 40 s plus 6 s a unit to pack an order), and each task varies by ±30%. For a quick look, a higher speed runs from a start time (`SIM_SPEED=60 SIM_START=06:00` runs a day in 24 minutes). The building flows the same, but the services' own schedules (the 20:00 trunk, the 20:30 route plan) still follow the real clock. `clock.hours` stops it after that many hours.
+- **The day's rhythm.** Customers order at a rate for each hour (`orders.per_hour`), quiet overnight and peaking in the evening, with a few best sellers and a long tail. Large items (over 23 kg or 1 m: appliances, wardrobes, beds, mattresses, sofas, benches) are ordered on their own, about `orders.large_items_per_day` (150) a day, which keeps the two-person partner's eight vans at around 10 to 30 drops each. Arrivals are random (Poisson), so they bunch up and thin out the way real ones do.
+- **Suppliers send what's selling.** Each product's demand (units a day) comes from the order model. A product is **reordered** when its stock (on the shelves, less what's reserved and what customers are waiting for, plus what's already on its way) falls below `inbound.reorder_days` (4) of demand, and topped up to `inbound.target_days` (10). Supplier trucks arrive at a rate for each hour (`inbound.trucks_per_hour`: mostly through the day and evening, a few at night), each bringing the products most in need, up to `max_cases_per_truck`. Each ordinary product comes in its own case size; large items come one per carton. So there's usually something on the dock to unbox and stow, and the building neither runs dry nor silts up.
+- **Opening stock.** `warehouse-sim restock` stocks an empty building as if it had been running a while: each product gets a random cover between its reorder level and its target (4 to 10 days of demand), so reorders start straight away and keep coming. It goes straight into bins, through stow-service's `POST /api/opening-stock` (which reserves the space and publishes `ItemStowed`, so inventory books it, the same as a stower's put-away).
+- **Staff on shifts.** `[[shifts]]` say how many unloaders, receivers, stowers, pickers, counters, packers and Problem Solve staff work each shift: Days 06:00–14:00, Lates 14:00–22:00 and Nights 22:00–06:00, so the building is never empty. When a shift ends, its extra workers finish the task in hand and go home, so queues build and drain as staffing changes.
+- **Breaks.** `[breaks]`: 15 minutes two hours into a shift, half an hour after four, 15 minutes after six. Staff go in three groups 20 minutes apart, so a station is never emptied (except where a role has only one person on the shift).
+- **Problem Solve.** Each shift's problem solvers work through the open cases, about 5 minutes each (`work.problem_case`). Stock that didn't fit goes back to stow once, and back to the supplier if it comes round again. Damaged stock is returned to the supplier, liquidated, donated or disposed of.
 - **Things go wrong.** `work.damage_rate` of units are damaged when a case is opened, and `work.short_pick_rate` of picks come up short and send a counter to the bin.
 - **Large-item delivery** (`[delivery]`):
   - Customers get addresses in the delivery areas, weighted by each district's share in `config/delivery.toml`.
-  - A linehaul driver takes each two-person trailer to the hub (`linehaul_hours`, 2.5 by default) and unloads it.
-  - The hub plans the routes at `plan_at` (06:30).
-  - Each van's crew works `crew_start` to `crew_end` (07:00 to 17:00): load the van, drive each leg at the planned pace, and spend each stop's planned time at the door. A crew finishes the route it's on even if that runs late.
+  - A linehaul driver takes each two-person trailer to the hub (`linehaul_hours`, 2.5 by default) and unloads it, so the 20:00 trunk is in by about 22:30.
+  - The hub plans the next day's routes by itself (delivery-service, at 20:30).
+  - Each van's crew clocks in at `crew_start` (08:30) and loads the van (`load_van_mins`, 60). They leave at the route's departure time, to reach stop 1 at 10:00, and drive each leg at the planned pace, spending each stop's planned time at the door. Then they drive back, and that's their day: one route. If the route's parcels still aren't at the hub by `crew_end` (13:00), it doesn't go out.
   - `failed_rate` (5%) of stops find nobody in.
   - Leave the section out to skip all of this. Orders then carry no address.
 
-The simulated staff use the same HTTP APIs as the dashboard's stations, so you can work at a station alongside them. Every simulated hour it logs running totals (trucks, cases, units stowed, orders, picks, packages). Environment variables override the file: `SIM_SPEED`, `SIM_HOURS`, `CATALOG_CSV`, `INBOUND_CSV`, `DELIVERY_CONFIG`, and each service's base URL (`INBOUND_API`, `STOW_API`, `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`, `DELIVERY_API`). A file path given as the first argument, or `SIM_CONFIG`, chooses another config.
+The simulated staff use the same HTTP APIs as the dashboard's stations, so you can work at a station alongside them. Every simulated hour it logs running totals (trucks, cases, units stowed, orders, picks, packages). Environment variables override the file: `SIM_SPEED`, `SIM_START`, `SIM_HOURS`, `CATALOG_CSV`, `DELIVERY_CONFIG`, and each service's base URL (`INBOUND_API`, `STOW_API`, `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`, `DELIVERY_API`, `PROBLEM_SOLVE_API`). A file path given as the first argument, or `SIM_CONFIG`, chooses another config.
 
-Shipping needs no simulated staff: ship-service loads trailers and sends them off by itself. Its departure timer runs in real time, so at high simulation speeds a trailer waits many simulated hours unless it fills. Lower `TRAILER_DEPARTURE_SECS` (or dispatch from the Shipping page) to keep large items moving.
+Shipping needs no simulated staff: ship-service loads trailers and sends them off by itself, on the real clock.
 
 ### Dashboard
 
@@ -547,10 +575,11 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
 deploy/kind/up.sh                     # cluster, operators (Strimzi, MongoDB, KEDA), Kafka, MongoDB, image, chart
 kubectl -n warehouse get pods
 
-# Open the building: a simulated day at 10× (warehouseSim.speed, .hours)
+# The building runs all the time (the warehouse-sim Deployment, on the real clock)
+kubectl -n warehouse logs deploy/warehouse-sim -f
+# A quick look instead: a day in 24 minutes from 06:00 (warehouseSim.speed, .start, .hours)
 helm upgrade warehouse deploy/helm/warehouse -n warehouse --reuse-values \
-  --set warehouseSim.enabled=true --set warehouseSim.speed=60
-kubectl -n warehouse logs job/warehouse-sim-<revision> -f
+  --set warehouseSim.speed=60 --set warehouseSim.start=06:00
 
 kubectl --context kind-warehouse -n warehouse port-forward svc/warehouse-api 8090   # dashboard: http://localhost:8090
 kubectl -n warehouse exec deploy/stow-service -- warehouse-ops dlq list
@@ -580,7 +609,7 @@ Stow only puts a product where all of these hold:
 - the product fits the bin's dimensions in some orientation;
 - the bin's remaining volume and weight allow it, and so does its bay's weight limit;
 - single-SKU locations take only one product;
-- locations kept for large items (`large_items_only`, such as the floor lanes for appliances) take only products over 23 kg or longer than 1 m, so random stow doesn't fill them with small things.
+- locations kept for large items (`large_items_only`, such as the 180 floor lanes for appliances and furniture) take only products over 23 kg or longer than 1 m, so random stow doesn't fill them with small things.
 
 Units that could never fit anywhere, or that find every suitable location full, go to Problem Solve.
 

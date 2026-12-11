@@ -8,18 +8,21 @@
 //! warehouse-ops dlq show <topic>       Pending dead-lettered messages, with why they failed
 //! warehouse-ops dlq replay <topic>     Put pending messages back on their original topic
 //! warehouse-ops dlq skip <topic>       Mark pending messages as handled without replaying
+//!
+//! warehouse-ops reset [--yes]         Empty the warehouse: databases, topics, consumer groups
 //! ```
 //!
 //! `<topic>` may be given with or without the `.dlq` suffix.
 
 mod dlq;
+mod reset;
 mod topics;
 
 use clap::{Parser, Subcommand};
 use common_kafka::KafkaConfig;
 
 #[derive(Parser)]
-#[command(name = "warehouse-ops", about = "Operate the warehouse's Kafka topics")]
+#[command(name = "warehouse-ops", about = "Operate the warehouse's Kafka topics, or reset it")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -37,6 +40,12 @@ enum Command {
     Dlq {
         #[command(subcommand)]
         command: DlqCommand,
+    },
+    /// Empty the warehouse to start again: drop every `warehouse_*` database and delete the
+    /// topics and consumer groups. Lists what it would remove unless given `--yes`.
+    Reset {
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -82,6 +91,7 @@ async fn main() {
     let result = match cli.command {
         Command::Topics { apply } => topics::run(&config, apply).await,
         Command::Dlq { command } => dlq::run(&config, command).await,
+        Command::Reset { yes } => reset::run(&config, yes).await,
     };
 
     if let Err(e) = result {

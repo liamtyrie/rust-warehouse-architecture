@@ -7,9 +7,128 @@ The purpose of this project is to create an advanced event-driven architecture i
 - Rust
 - Apache Kafka
 - MongoDB
-- React
+- Vue 3 (the dashboard: Vite, Tailwind CSS, shadcn-vue)
 
 The project will consist of many services, running independently from each other, to create a fully decoupled system.
+
+### How it fits together
+
+Each service owns one part of the building and its own MongoDB database. Services never call each other: they publish events to Kafka, and whoever cares subscribes. People work through the dashboard. The simulated staff and customers of `warehouse-sim` use the same HTTP APIs.
+
+```mermaid
+flowchart LR
+    people(["People at the dashboard<br/>stations and pages"])
+    sim(["warehouse-sim<br/>staff, trucks, customers, van crews"])
+    api["warehouse-api<br/>dashboard + gateway<br/>/api/services/{service}/..."]
+
+    subgraph services["Services (Rust)"]
+        direction TB
+        catalog[catalog-service]
+        inbound[inbound-relay]
+        stow[stow-service]
+        inventory[inventory-service]
+        problem[problem-solve-service]
+        order[order-service]
+        pick[pick-service]
+        icqa[icqa-service]
+        pack[pack-service]
+        ship[ship-service]
+        delivery[delivery-service]
+    end
+
+    kafka[("Kafka<br/>one topic per kind of event")]
+    mongo[("MongoDB<br/>one database per service,<br/>each with its outbox")]
+
+    people --> api --> services
+    sim -- HTTP --> services
+    services -- publish events --> kafka
+    kafka -- subscribed events --> services
+    services <--> mongo
+```
+
+**Receiving and stock.** Products come from the catalog; trucks are received, units stowed into bins, and inventory keeps the books. Anything that can't carry on goes to Problem Solve.
+
+```mermaid
+flowchart LR
+    catalog[catalog-service] --> T1{{"catalog.product-details-changed"}}
+    T1 --> stow[stow-service]
+    T1 --> order[order-service]
+    T1 --> pack[pack-service]
+
+    inbound[inbound-relay] --> T2{{"inbound.items-received"}} --> stow
+    inbound --> T3{{"problem-solve.reported"}}
+    stow --> T3
+    T3 --> problem[problem-solve-service] --> T4{{"problem-solve.resolved"}} --> stow
+
+    stow --> T5{{"stow.item-stowed"}} --> inventory[inventory-service]
+    inventory --> T6{{"inventory.stock-level-changed"}}
+```
+
+**Orders out of the door.** An order is allocated stock, picked, packed and shipped. Large items go on to the two-person partner's hub. Short picks send ICQA to count the bin, and inventory corrects its books.
+
+```mermaid
+flowchart LR
+    order[order-service] --> O1{{"orders.order-placed"}}
+    O1 --> inventory[inventory-service]
+    O1 --> ship[ship-service]
+
+    inventory --> O2{{"inventory.order-allocations"}}
+    O2 --> order
+    O2 --> pick[pick-service]
+
+    pick --> O3{{"picking.item-picked"}}
+    O3 --> inventory
+    O3 --> stow[stow-service]
+    pick --> O4{{"picking.order-progress"}}
+    O4 --> order
+    O4 --> pack[pack-service]
+    pick --> O5{{"picking.pick-exceptions"}}
+    O5 --> inventory
+    O5 --> icqa[icqa-service]
+
+    icqa --> O6{{"icqa.bin-counts"}} --> inventory
+    inventory --> O7{{"inventory.stock-adjustments"}}
+    O7 --> icqa
+    O7 --> stow
+
+    pack --> O8{{"packing.order-packed"}}
+    O8 --> order
+    O8 --> ship
+    ship --> O9{{"shipping.order-shipped"}} --> order
+    ship --> O10{{"shipping.trailer-departed"}} --> delivery[delivery-service]
+```
+
+**One order, start to finish.** A large appliance, from checkout to the customer's kitchen:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Customer
+    participant Order as order-service
+    participant Inv as inventory-service
+    participant Pick as pick-service
+    participant Pack as pack-service
+    participant Ship as ship-service
+    participant Hub as delivery-service
+    actor Crew as Van crew
+
+    Customer->>Order: POST /api/orders (with address, installation)
+    Order-->>Inv: OrderPlaced
+    Order-->>Ship: OrderPlaced (delivery services, address)
+    Inv-->>Order: OrderAllocated (bins reserved)
+    Inv-->>Pick: OrderAllocated
+    Note over Pick: A picker walks the pick list
+    Pick-->>Inv: ItemPicked (stock leaves the bin)
+    Pick-->>Pack: OrderPicking: picked
+    Note over Pack: A packer labels it for the two-person partner
+    Pack-->>Ship: OrderPacked
+    Note over Ship: Loaded on the partner's trailer at DOOR-02,<br/>which leaves at 20:00
+    Ship-->>Order: OrderShipped
+    Ship-->>Hub: TrailerDeparted (the manifest)
+    Note over Hub: 20:30: next day's routes planned,<br/>customer gets a 4-hour window
+    Hub->>Crew: Route for the van (stop 1 at 10:00)
+    Crew->>Hub: Stop delivered, installed, old one recycled
+```
 
 ### Inbound Service
 
@@ -33,6 +152,28 @@ Every service follows the same shape, provided by the `common-outbox` crate:
 3. **Consume.** Consumers handle each event inside a transaction that also records its `event_id` (`Outbox::begin_for_event`), so redelivered events are skipped. Offsets are committed only after success. Messages that keep failing go to `<topic>.dlq`.
 
 Delivery is at-least-once end to end, and processing is effectively-once because consumers deduplicate.
+
+```mermaid
+sequenceDiagram
+    participant H as Service (HTTP or handler)
+    participant DB as Its MongoDB
+    participant R as OutboxRelay
+    participant K as Kafka
+    participant C as Consuming service
+
+    H->>DB: Begin transaction
+    H->>DB: Write business state
+    H->>DB: Write the event to the outbox
+    H->>DB: Commit (both or neither)
+    DB-->>R: Change stream wakes the relay (or a 5 s poll)
+    R->>DB: Claim the record (30 s lease)
+    R->>K: Publish
+    R->>DB: Mark it sent
+    K-->>C: Deliver (at least once)
+    C->>C: Transaction: skip if its event_id is already recorded,<br/>else handle it and record the event_id
+    C->>K: Commit the offset
+    Note over C,K: Keeps failing? It goes to topic.dlq
+```
 
 ### Repository layout
 
@@ -243,6 +384,24 @@ The hub's day is `[schedule]` in [`config/delivery.toml`](config/delivery.toml),
 - **Routes.** A route is for one day (`delivery_date`), and a unique index gives each van one route a day. It is **planned**, then **out** (`POST /api/routes/{id}/start {"crew"}`), then **complete**. It can't start before its day, or while any of its parcels still hasn't reached the hub (`409`, saying how many). The crew reports each stop in order: `POST /api/routes/{id}/stops/{seq}/complete` with `{"outcome": "delivered", "installed": true, "recycled": true}` or `{"outcome": "failed", "reason": "no one home"}`. Only the next pending stop can be completed (`409` otherwise), and installed or recycled must have been ordered at that stop (`422`). A failed parcel goes back to the hub for the next plan, keeping its place in the queue ahead of newer arrivals. After three failed attempts (`timing.max_attempts`) it goes to exception, to be returned.
 - **Tracking.** `GET /api/tracking/{tracking number or order id}` gives each parcel's status, its delivery day and window, its van, and its stop: "stop 23 of 31; the crew is on stop 19, 4 stops away, about 70 minutes". It also has the full scan history (left the building, arrived at the hub, on VAN-01's route as stop 3 of 12, out for delivery, delivered and installed). It shows the town and postcode only, never the full address. Minutes are worked out at the plan's pace, so they stay right whatever speed the simulation runs at.
 
+A parcel's life at the hub:
+
+```mermaid
+stateDiagram-v2
+    [*] --> in_transit: On the trunk's manifest
+    in_transit --> planned: Planned from the manifest (20:30)
+    in_transit --> at_depot: Unloaded at the hub, not planned yet
+    in_transit --> exception: No address, or outside the areas
+    at_depot --> planned: Next plan
+    planned --> at_depot: Re-planned off a route
+    planned --> out_for_delivery: Crew sets off (every parcel at the hub)
+    out_for_delivery --> delivered: Delivered (installed, recycled)
+    out_for_delivery --> at_depot: Failed attempt, back for the next plan
+    out_for_delivery --> exception: Third failed attempt
+    delivered --> [*]
+    exception --> [*]: A person sorts it out
+```
+
 Each action (arrival, planning, start, a stop) is one MongoDB transaction, so a parcel's status always matches the route it's on: planning only claims parcels not yet on a route. Other reads: `GET /api/depot/summary`, `/api/vans` (each van, its area, parcels waiting, and its route), `/api/routes`, `/api/routes/{id}`, `/api/linehaul`, and `/api/parcels?status=&van=&held=true&q=`.
 
 ```
@@ -352,6 +511,33 @@ cargo run -p warehouse-ops -- reset --yes    # remove it
   - Each van's crew clocks in at `crew_start` (08:30) and loads the van (`load_van_mins`, 60). They leave at the route's departure time, to reach stop 1 at 10:00, and drive each leg at the planned pace, spending each stop's planned time at the door. Then they drive back, and that's their day: one route. If the route's parcels still aren't at the hub by `crew_end` (13:00), it doesn't go out.
   - `failed_rate` (5%) of stops find nobody in.
   - Leave the section out to skip all of this. Orders then carry no address.
+
+A day in the building (UK time):
+
+```mermaid
+gantt
+    title A day at the fulfilment centre and the partner's hub
+    dateFormat YYYY-MM-DD HH:mm
+    axisFormat %H:%M
+
+    section Shifts
+    Nights            :2026-01-01 00:00, 6h
+    Days              :2026-01-01 06:00, 8h
+    Lates             :2026-01-01 14:00, 8h
+    Nights            :2026-01-01 22:00, 8h
+
+    section Large items
+    Packed and loaded at DOOR-02       :2026-01-01 00:00, 20h
+    Trunk leaves                       :milestone, 2026-01-01 20:00, 0m
+    Linehaul to the hub                :2026-01-01 20:00, 150m
+    Next day's routes, windows sent    :milestone, 2026-01-01 20:30, 0m
+
+    section Van crews
+    Clock in and load                  :2026-01-01 08:30, 60m
+    Out on the route (one a day)       :2026-01-01 09:40, 9h
+```
+
+Each shift takes 15 minutes after two hours, half an hour after four, and 15 minutes after six, in three groups 20 minutes apart.
 
 The simulated staff use the same HTTP APIs as the dashboard's stations, so you can work at a station alongside them. Every simulated hour it logs running totals (trucks, cases, units stowed, orders, picks, packages). Environment variables override the file: `SIM_SPEED`, `SIM_START`, `SIM_HOURS`, `CATALOG_CSV`, `DELIVERY_CONFIG`, and each service's base URL (`INBOUND_API`, `STOW_API`, `ORDER_API`, `PICK_API`, `PACK_API`, `ICQA_API`, `INVENTORY_API`, `DELIVERY_API`, `PROBLEM_SOLVE_API`). A file path given as the first argument, or `SIM_CONFIG`, chooses another config.
 

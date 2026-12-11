@@ -99,20 +99,6 @@ services:
       # See https://docs.confluent.io/kafka/operations-tools/kafka-tools.html#kafka-storage-sh
       CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
 
-  schema-registry:
-    container_name: schema-registry
-    image: confluentinc/cp-schema-registry:7.4.0
-    hostname: schema-registry
-    depends_on:
-      - broker
-      - controller
-    ports:
-      - "127.0.0.1:8081:8081"
-    environment:
-      SCHEMA_REGISTRY_HOST_NAME: schema-registry
-      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: "broker:29092"
-      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
-
   kafka-ui:
     container_name: kafka_ui
     image: provectuslabs/kafka-ui:latest
@@ -120,22 +106,13 @@ services:
       - "127.0.0.1:9090:8080"
     depends_on:
       - broker
-      - schema-registry
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: broker:29092
       KAFKA_CLUSTERS_0_METRICS_PORT: 9997
-      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8081
       DYNAMIC_CONFIG_ENABLED: "true" # not necessary, added for tests
 
-  zipkin-server:
-    container_name: zipkin-server
-    image: openzipkin/zipkin
-    ports:
-      - "127.0.0.1:9411:9411"
-
 volumes:
-  postgres_dev:
   mongo_repl1_data:
   mongo_repl2_data:
   mongo_repl3_data:

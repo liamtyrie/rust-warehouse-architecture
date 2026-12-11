@@ -1,6 +1,6 @@
 apiVersion: v2
 name: warehouse
-description: Event-driven warehouse services (catalog, inbound relay, stow, inventory)
+description: Event-driven warehouse simulator (catalog, inbound, stow, inventory, problem solve, orders, picking, ICQA, packing, shipping, large-item delivery), its dashboard and the building simulation
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

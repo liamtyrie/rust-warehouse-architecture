@@ -208,7 +208,7 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
 
 enum Resolved {
     /// The case (or the part split off from it) as resolved.
-    Done(Case),
+    Done(Box<Case>),
     /// Not open: already resolved, or never existed.
     NotOpen,
     /// More units than the case has open.
@@ -239,7 +239,7 @@ async fn resolve(
         }
     };
     match outcome {
-        Ok(Resolved::Done(case)) => Json(CaseRow::from(case)).into_response(),
+        Ok(Resolved::Done(case)) => Json(CaseRow::from(*case)).into_response(),
         Ok(Resolved::TooMany(open)) => error(
             StatusCode::BAD_REQUEST,
             format!("the case has only {open} unit(s) open"),
@@ -352,7 +352,7 @@ async fn try_resolve(
         resolution = ?request.resolution,
         "Case resolved"
     );
-    Ok(Resolved::Done(case))
+    Ok(Resolved::Done(Box::new(case)))
 }
 
 #[cfg(test)]

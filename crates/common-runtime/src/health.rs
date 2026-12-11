@@ -162,7 +162,7 @@ impl Health {
         self.serve_with(Router::new(), port, token).await
     }
 
-    /// Like [`serve`](Self::serve), plus the service's own routes (e.g. a read-only `/api`) on
+    /// Like [`serve`](Self::serve), plus the service's own routes (its `/api`) on
     /// the same port, so each service exposes one HTTP port.
     pub async fn serve_with(
         self,

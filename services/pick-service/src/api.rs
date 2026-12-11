@@ -561,7 +561,7 @@ struct PickResult {
 enum Picked {
     Done(PickResult),
     NotFound,
-    AlreadyPicked,
+    AlreadyDone,
     TooMany(u32),
 }
 
@@ -592,7 +592,7 @@ async fn pick(
             StatusCode::NOT_FOUND,
             format!("no task {} on pick list {pick_list_id}", request.task_id),
         ),
-        Ok(Picked::AlreadyPicked) => error(StatusCode::CONFLICT, "already picked"),
+        Ok(Picked::AlreadyDone) => error(StatusCode::CONFLICT, "already picked"),
         Ok(Picked::TooMany(expected)) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("this pick is for {expected} unit(s); put the extra back"),
@@ -631,7 +631,7 @@ async fn try_pick(
     };
     if task.status != TaskStatus::Assigned {
         uow.abort().await;
-        return Ok(Picked::AlreadyPicked);
+        return Ok(Picked::AlreadyDone);
     }
     if request.quantity > task.quantity {
         uow.abort().await;

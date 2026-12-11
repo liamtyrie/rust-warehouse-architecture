@@ -128,19 +128,6 @@ sequenceDiagram
     Crew->>Hub: Stop delivered, installed, old one recycled
 ```
 
-### Inbound Service
-
-<img alt="inbound_service" width="640px" src="docs/images/inbound-service.png" />
-When products are delivered to the warehouse, these are scanned, which writes them to the database.
-
-This then processes the incoming stock, writes to the outbox table and the inbound table.
-
-Using Mongo Change Streams, we can wait for entries in the Outbox table, which will then create a message to send to the Inbound Shipments Outbox Service.
-
-The inbound shipments outbox service will then send an event in the fulfillment request topic, stating a product is waiting to be checked and fulfilled.
-
-Today trucks arrive at inbound doors, their cases are unloaded onto the dock, and receivers scan each case into a tote, either at the dashboard's Receive station or by the simulated staff of `warehouse-sim`. See [Receiving and stow](#receiving-and-stow).
-
 ### How the outbox works
 
 Every service follows the same shape, provided by the `common-outbox` crate:
@@ -202,7 +189,7 @@ config/warehouse.toml      the site layout (one file per warehouse)
 config/warehouse-sim.toml  the simulation: clock, truck and order curves, shifts, breaks, task durations
 config/delivery.toml       large-item delivery: the hub, van capacity, and the areas' postcode districts
 seed/                      products.csv (catalog feed)
-deploy/compose/            local MongoDB replica set, Kafka, Schema Registry, Kafka UI, Zipkin
+deploy/compose/            local MongoDB replica set, Kafka, Kafka UI
 deploy/kind/               local Kubernetes: kind cluster, Kafka (Strimzi), MongoDB (operator), KEDA, up.sh
 deploy/helm/warehouse/     Helm chart for the services, setup Jobs and the simulation
 Dockerfile                 one image containing every service and tool
@@ -487,9 +474,9 @@ SIM_SPEED=60 SIM_START=06:00 SIM_HOURS=4 cargo run -p warehouse-sim   # four bus
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
 ```
 
-**Tests.** `cargo test --workspace` runs the unit tests, which need nothing running. A few tests check behaviour that only shows against a real database (backorders beyond the first page, bin space after a product is resized). They're marked `#[ignore]` and need the compose MongoDB: `cargo test --workspace -- --ignored`. Each uses a `warehouse_test_*` database of its own and drops it afterwards.
+**Tests.** `cargo test --workspace` runs the unit tests, which need nothing running. A few tests check behaviour that only shows against a real database (backorders beyond the first page, bin space after a product is resized, picks and counts arriving in either order). They're marked `#[ignore]` and need the compose MongoDB: `cargo test --workspace -- --ignored`. Each uses a `warehouse_test_*` database of its own and drops it afterwards. [CI](.github/workflows/ci.yml) runs formatting, clippy (warnings as errors) and every test including these, against a one-member MongoDB replica set, then type-checks and builds the dashboard and lints the Helm chart.
 
-**Starting over.** `warehouse-ops reset` lists every `warehouse_*` database, the warehouse's topics and its consumer groups; `--yes` removes them all (other groups on the broker, such as Schema Registry's, are left alone). Stop the services first, then run the setup commands, the catalog import and `warehouse-sim restock` again.
+**Starting over.** `warehouse-ops reset` lists every `warehouse_*` database, the warehouse's topics and its consumer groups; `--yes` removes them all (other groups on the broker are left alone). Stop the services first, then run the setup commands, the catalog import and `warehouse-sim restock` again.
 
 ```sh
 cargo run -p warehouse-ops -- reset          # what would be removed
@@ -804,14 +791,14 @@ Stow only puts a product where all of these hold:
 
 Units that could never fit anywhere, or that find every suitable location full, go to Problem Solve.
 
-On start-up, stow-service reconciles its bins with the layout:
+`stow-service setup` reconciles its bins with the layout (re-run it whenever the layout changes):
 
 - new bins are added;
 - changed labels and capacities are updated;
 - bins removed from the layout are deactivated, never deleted, and a warning is logged if they still hold stock.
 
-An invalid layout (bad ranges, duplicate bin IDs, unknown placeholders, zero capacity) stops the service at start-up.
+An invalid layout (bad ranges, duplicate bin IDs, unknown placeholders, zero capacity) fails `setup` before anything is changed, and pick-service (which reads the layout for its walking routes) won't start with one.
 
-Products come from [`seed/products.csv`](seed/products.csv), or set `CATALOG_CSV`. Restarting the catalog registers new products and publishes a new version of any that changed.
+Products come from [`seed/products.csv`](seed/products.csv), or set `CATALOG_CSV`. `catalog-service import` registers new products and publishes a new version of any that changed.
 
 Building needs `cmake` (`brew install cmake`) for librdkafka. Services connect to `mongodb://localhost:27017/?directConnection=true` and `localhost:9092` by default. Override these with `MONGODB_URI` and `KAFKA_BROKERS`.

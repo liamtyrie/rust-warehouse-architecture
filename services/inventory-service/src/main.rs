@@ -110,6 +110,10 @@ async fn setup() -> Result<(), BoxError> {
             IndexModel::builder()
                 .keys(doc! { "occurred_at": -1 })
                 .build(),
+            // Picks from a bin after a count of it, which a late count must allow for.
+            IndexModel::builder()
+                .keys(doc! { "sku": 1, "bin_id": 1, "reason": 1, "event_at": 1 })
+                .build(),
         ])
         .await?;
     db.collection::<SkuStock>("sku_stock")

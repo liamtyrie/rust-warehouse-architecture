@@ -61,7 +61,7 @@ flowchart LR
     T3 --> problem[problem-solve-service] --> T4{{"problem-solve.resolved"}} --> stow
 
     stow --> T5{{"stow.item-stowed"}} --> inventory[inventory-service]
-    inventory --> T6{{"inventory.stock-level-changed"}}
+    inventory --> T6{{"inventory.stock-level-changed"}} --> stow
 ```
 
 **Orders out of the door.** An order is allocated stock, picked, packed and shipped. Large items go on to the two-person partner's hub. Short picks send ICQA to count the bin, and inventory corrects its books.
@@ -78,7 +78,6 @@ flowchart LR
 
     pick --> O3{{"picking.item-picked"}}
     O3 --> inventory
-    O3 --> stow[stow-service]
     pick --> O4{{"picking.order-progress"}}
     O4 --> order
     O4 --> pack[pack-service]
@@ -89,7 +88,6 @@ flowchart LR
     icqa --> O6{{"icqa.bin-counts"}} --> inventory
     inventory --> O7{{"inventory.stock-adjustments"}}
     O7 --> icqa
-    O7 --> stow
 
     pack --> O8{{"packing.order-packed"}}
     O8 --> order
@@ -217,16 +215,16 @@ docs/                      diagrams
 | `catalog.product-details-changed` | catalog | stow, orders, packing (local product copies) |
 | `inbound.items-received` | inbound-relay (receive) | stow |
 | `stow.item-stowed` | stow | inventory |
-| `inventory.stock-level-changed` | inventory | (none yet) |
+| `inventory.stock-level-changed` | inventory | stow (bin space freed by picks, corrected by counts) |
 | `problem-solve.reported` | inbound-relay (receive), stow | problem solve |
 | `problem-solve.resolved` | problem solve | stow (restows) |
 | `orders.order-placed` | orders | inventory (allocation), shipping (delivery services and address) |
 | `inventory.order-allocations` | inventory | orders, picking |
-| `picking.item-picked` | picking | inventory (stock out, reservation released), stow (bin space freed) |
+| `picking.item-picked` | picking | inventory (stock out, reservation released) |
 | `picking.order-progress` | picking | orders, packing (picked orders join the pack queue) |
 | `picking.pick-exceptions` | picking | inventory (re-reserve short units), ICQA (raise a count) |
 | `icqa.bin-counts` | ICQA | inventory (hold the bin, then correct the books) |
-| `inventory.stock-adjustments` | inventory | stow (bin space corrected), ICQA (record the variance) |
+| `inventory.stock-adjustments` | inventory | ICQA (record the variance) |
 | `packing.order-packed` | packing | shipping (load trailers), orders |
 | `shipping.order-shipped` | shipping | orders |
 | `shipping.trailer-departed` | shipping | delivery (two-person trailers' manifests) |
@@ -239,12 +237,14 @@ Services never call each other. When one needs another's data, it keeps its own 
 
 Stock reaches a bin in four steps, each done by a person (at a dashboard station, or simulated):
 
-1. **A truck arrives** with a manifest of cases (`POST /api/trucks` on inbound-relay). It backs onto a free inbound door (`IN-01`…, `INBOUND_DOORS`, default 4) or waits in the **yard** until one frees up. A unique index on the door keeps two trucks from taking the same one.
+1. **A truck arrives** with a manifest of cases (`POST /api/trucks` on inbound-relay). It backs onto a free inbound door (`IN-01`…, `INBOUND_DOORS`, default 4) or waits in the **yard** until one frees up. A unique index on the door keeps two trucks from taking the same one. The truck and its cases are written in one transaction, so a retried arrival (same `truck_id`) finds the truck already there and never adds its cases twice.
 2. **Unloaders** pull its cases off one at a time onto the dock floor (`POST /api/trucks/{id}/unload`). When the last case is off, the truck leaves and the longest-waiting truck in the yard takes the door.
 3. **Receivers** take the case that's waited longest on the dock (`POST /api/cases/claim`), open it, scan its units into a **tote**, and set aside any damaged ones (`POST /api/cases/{id}/receive` with the tote's barcode and the damaged count). The receipt, `ItemsReceived` (naming the tote) and, for damaged units, `ProblemReported` are written in one transaction.
 4. **Stowers** take the tote that's waited longest (`POST /api/stow-totes/claim` on stow-service). Stow suggests a bin for the next item, chosen by the [put-away rules](#configuring-a-site), and **reserves the space** so two stowers are never sent to the same last bit of room. The stower walks there and scans the bin, then the item (`POST /api/stow-totes/{trip}/stow`). Only then is the put-away recorded and `ItemStowed` published, so inventory can sell it. A wrong bin or item is refused with what was expected. Then comes the next suggestion, until the tote is empty. Units no bin can take are reported to Problem Solve as they come up, and the station lists them as "take to Problem Solve".
 
 Physical totes are reused, so stow tracks each **trip** of a tote (filled at receive, emptied by a stower) separately. Only one trip per tote is open at a time. Units Problem Solve sends back for restow arrive in a tote of their own (`PS-…`) and go through the same stations.
+
+**Claimed work.** Receivers, stowers, packers and counters each claim one job at a time (a case, a tote, an order, a count). Only the person who claimed it can finish it (`409` for anyone else), and asking again returns the job they already have. A job claimed over 45 minutes ago and not finished is offered to the next person who asks, since whoever had it has gone (it's longer than any break). For a tote, that frees the bin space set aside for it. Pick lists aren't handed on: their totes are on the picker's cart.
 
 ### Problem Solve
 
@@ -270,7 +270,7 @@ received = stowed + waiting in totes + open in Problem Solve + resolved out of t
 
 ### Orders and allocation
 
-Outbound starts when a customer places an order. `order-service` accepts it over HTTP (`POST /api/orders`, what a website's checkout would call), checks its SKUs against its own copy of the catalog, and writes the order and `OrderPlaced` in one transaction. The client may supply the `order_id`, so a retried checkout returns the existing order (`200`) instead of creating a second one (`201`).
+Outbound starts when a customer places an order. `order-service` accepts it over HTTP (`POST /api/orders`, what a website's checkout would call), checks its SKUs against its own copy of the catalog, and writes the order and `OrderPlaced` in one transaction. An order has at most 50 lines and 1,000 units of any SKU, counting every line for that SKU together. The client may supply the `order_id`, so a retried checkout returns the existing order (`200`) instead of creating a second one (`201`).
 
 Inventory then **allocates** it: it reserves the stock in specific bins (most available first, so the order is picked from as few places as possible), which is what picking will work from next. Allocation is all-or-nothing per order:
 
@@ -290,7 +290,7 @@ reserved on each SKU = reserved across its bins = units in allocated orders
 Confirming a pick (`POST /api/pick-lists/{id}/picks`) publishes `ItemPicked`, and an order's last pick also publishes `OrderPicked`; the tote is then ready for pack. Then:
 
 - **Inventory** lowers `on_hand` and `reserved` together and writes a `pick` ledger entry.
-- **Stow** gives the bin back its volume and weight (and its bay's weight). Each bin records the space each SKU's units took when they were stowed, and a pick gives back its share of that, so changing a product's size in the catalog can't make the bin's totals drift. Bins now count units per SKU, so when a SKU's last unit leaves a bin, the SKU leaves the bin's list too, freeing single-SKU locations such as pallets.
+- **Stow** gives the bin back its volume and weight (and its bay's weight), following inventory's `StockLevelChanged` for the pick. Each bin records the space each SKU's units took when they were stowed, and a pick gives back its share of that, so changing a product's size in the catalog can't make the bin's totals drift. Bins now count units per SKU, so when a SKU's last unit leaves a bin, the SKU leaves the bin's list too, freeing single-SKU locations such as pallets.
 - **Orders** move to `picking` when they're put on a pick list, then to `picked`.
 
 Allocation and picking events arrive on different topics, so the order service can see them out of order (for example, picked before allocated when it's catching up). Each event always records its details, and an order's status only ever moves forwards, so the result is the same in any order. Two pickers asking for work at the same moment conflict on the same orders; the loser retries after a short random wait and gets the next ones.
@@ -307,7 +307,9 @@ Sometimes a picker reaches a bin and it doesn't hold what the books say. They co
 
 - **Inventory** releases the missing units' reservation in that bin and reserves them again for the order, in other bins (`ReplacementAllocated`). If there's no stock to be had, the replacement waits (`ReplacementBackordered`). It's retried whenever stock of the SKU becomes available, ahead of new backorders, because its order is already partly picked.
 - **Picking** turns the replacement into new tasks. Once the order's part of the current list is done, the order goes back in the queue and its remaining units are picked into a second tote. The order is only `picked` (and `OrderPicked` lists every tote) when nothing is outstanding.
-- **ICQA** (inventory control and quality assurance) opens a count for the bin and SKU (`CountRequested`). Inventory puts the bin on hold, so nothing new is reserved there. Another short in the same place joins the open count. A counter claims it (`POST /api/counts/claim`), goes to the bin and counts **blind**: the count station never says how many to expect, so the count can't be biased. Submitting (`BinCounted`) makes inventory correct the bin's books to the count with an `adjustment` ledger entry, release the hold and retry anything waiting for the SKU. `StockAdjusted` then corrects stow's bin space, and ICQA records the variance (counted minus what the books said) and its accuracy.
+- **ICQA** (inventory control and quality assurance) opens a count for the bin and SKU (`CountRequested`). Inventory puts the bin on hold, so nothing new is reserved there. Another short in the same place joins the open count. A counter claims it (`POST /api/counts/claim`), goes to the bin and counts **blind**: the count station never says how many to expect, so the count can't be biased. Submitting (`BinCounted`) makes inventory correct the bin's books to the count with an `adjustment` ledger entry, release the hold and retry anything waiting for the SKU. Stow corrects its bin space from the same movement, and ICQA records the variance (counted minus what the books said) and its accuracy from `StockAdjusted`.
+
+  Picks and counts arrive on different topics, so inventory can hear of them in either order. It goes by when each happened in the building: a pick made before the count is already in the count, so if it turns up afterwards it only releases its reservation; a pick made after the count but recorded first stays off the books when the count is applied. A count older than the bin's last count changes nothing.
 
 The hold is a counter rather than a flag. A hold and its release travel on the same topic with the bin as key, so they're applied in order, and two counts of the same bin each hold it until they're done.
 
@@ -498,13 +500,13 @@ cargo run -p warehouse-ops -- reset --yes    # remove it
 
 `warehouse-sim` runs the whole building, 24 hours a day, from one file, [`config/warehouse-sim.toml`](config/warehouse-sim.toml). Nothing is dumped in at once: every task takes realistic time, and the building follows the day.
 
-- **Real time.** By default the simulation runs on the actual UK clock (`clock.speed = 1`, `clock.start = "now"`). It agrees with the times the services stamp, and follows the clocks going forward and back. Durations are real ones (15 s to pull a case off a truck, 30 s to walk to the next pick, 40 s plus 6 s a unit to pack an order), and each task varies by ±30%. For a quick look, a higher speed runs from a start time (`SIM_SPEED=60 SIM_START=06:00` runs a day in 24 minutes). The building flows the same, but the services' own schedules (the 20:00 trunk, the 20:30 route plan) still follow the real clock. `clock.hours` stops it after that many hours.
+- **Real time.** By default the simulation runs on the actual UK clock (`clock.speed = 1`, `clock.start = "now"`). It agrees with the times the services stamp, and follows the clocks going forward and back. Waits are measured as time passed, so the night the clocks go back the building carries on rather than pausing for the repeated hour. Durations are real ones (15 s to pull a case off a truck, 30 s to walk to the next pick, 40 s plus 6 s a unit to pack an order), and each task varies by ±30%. For a quick look, a higher speed runs from a start time (`SIM_SPEED=60 SIM_START=06:00` runs a day in 24 minutes). The building flows the same, but the services' own schedules (the 20:00 trunk, the 20:30 route plan) still follow the real clock. `clock.hours` stops it after that many hours.
 - **The day's rhythm.** Customers order at a rate for each hour (`orders.per_hour`), quiet overnight and peaking in the evening, with a few best sellers and a long tail. Large items (over 23 kg or 1 m: appliances, wardrobes, beds, mattresses, sofas, benches) are ordered on their own, about `orders.large_items_per_day` (150) a day, which keeps the two-person partner's eight vans at around 10 to 30 drops each. Arrivals are random (Poisson), so they bunch up and thin out the way real ones do.
-- **Suppliers send what's selling.** Each product's demand (units a day) comes from the order model. A product is **reordered** when its stock (on the shelves, less what's reserved and what customers are waiting for, plus what's already on its way) falls below `inbound.reorder_days` (4) of demand, and topped up to `inbound.target_days` (10). Supplier trucks arrive at a rate for each hour (`inbound.trucks_per_hour`: mostly through the day and evening, a few at night), each bringing the products most in need, up to `max_cases_per_truck`. Each ordinary product comes in its own case size; large items come one per carton. So there's usually something on the dock to unbox and stow, and the building neither runs dry nor silts up.
+- **Suppliers send what's selling.** Each product's demand (units a day) comes from the order model. A product is **reordered** when its stock (on the shelves, less what's reserved and what customers are waiting for, plus what's already on its way: cases not yet received and units waiting in totes, read from the services each time, so a restarted simulation doesn't order again what's coming) falls below `inbound.reorder_days` (4) of demand, and topped up to `inbound.target_days` (10). Supplier trucks arrive at a rate for each hour (`inbound.trucks_per_hour`: mostly through the day and evening, a few at night), each bringing the products most in need, up to `max_cases_per_truck`. Each ordinary product comes in its own case size; large items come one per carton. So there's usually something on the dock to unbox and stow, and the building neither runs dry nor silts up.
 - **Opening stock.** `warehouse-sim restock` stocks an empty building as if it had been running a while: each product gets a random cover between its reorder level and its target (4 to 10 days of demand), so reorders start straight away and keep coming. It goes straight into bins, through stow-service's `POST /api/opening-stock` (which reserves the space and publishes `ItemStowed`, so inventory books it, the same as a stower's put-away).
 - **Staff on shifts.** `[[shifts]]` say how many unloaders, receivers, stowers, pickers, counters, packers and Problem Solve staff work each shift: Days 06:00–14:00, Lates 14:00–22:00 and Nights 22:00–06:00, so the building is never empty. When a shift ends, its extra workers finish the task in hand and go home, so queues build and drain as staffing changes.
 - **Breaks.** `[breaks]`: 15 minutes two hours into a shift, half an hour after four, 15 minutes after six. Staff go in three groups 20 minutes apart, so a station is never emptied (except where a role has only one person on the shift).
-- **Problem Solve.** Each shift's problem solvers work through the open cases, about 5 minutes each (`work.problem_case`). Stock that didn't fit goes back to stow once, and back to the supplier if it comes round again. Damaged stock is returned to the supplier, liquidated, donated or disposed of.
+- **Problem Solve.** Each shift's problem solvers work through the open cases, about 5 minutes each (`work.problem_case`). Stock that didn't fit goes back to stow, unless the same product bounced back from a restow in the last two hours, when it goes back to the supplier. Stock no location in the building could ever take goes straight back to the supplier. Damaged stock is returned to the supplier, liquidated, donated or disposed of.
 - **Things go wrong.** `work.damage_rate` of units are damaged when a case is opened, and `work.short_pick_rate` of picks come up short and send a counter to the bin.
 - **Large-item delivery** (`[delivery]`):
   - Customers get addresses in the delivery areas, weighted by each district's share in `config/delivery.toml`.
@@ -726,7 +728,7 @@ The dock:
 
 #### Catalog
 
-Every product: SKU, name, size, weight, storage temperature, handling (fragile, hazmat) and the version of its details. Searchable by name or SKU.
+Every product: SKU, name, size, weight, storage temperature, handling (fragile, hazmat) and the version of its details. Searchable by name or SKU. An import that lists a SKU twice uses the first row and skips the rest with a warning; otherwise both would become the same new version and the services' copies could disagree with the catalog.
 
 #### Kafka
 

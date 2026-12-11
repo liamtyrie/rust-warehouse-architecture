@@ -77,7 +77,6 @@ async fn run() -> Result<(), common_runtime::BoxError> {
         clock: Clock::new(config.clock.speed, start, stop.clone()),
         api: Api::new()?,
         stats: Stats::default(),
-        pipeline: supply::Pipeline::default(),
         config,
     });
 

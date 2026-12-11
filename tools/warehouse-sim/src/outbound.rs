@@ -386,9 +386,9 @@ pub async fn counter(ctx: Ctx, n: u32) {
             )
             .await
         {
-            Reply::Ok(_) | Reply::Refused(StatusCode::CONFLICT, _) => {
-                Stats::add(&ctx.stats.counts, 1)
-            }
+            Reply::Ok(_) => Stats::add(&ctx.stats.counts, 1),
+            // Already counted, or someone else has it now: on to the next.
+            Reply::Refused(StatusCode::CONFLICT, _) => {}
             other => {
                 if !setback(&ctx, &me, "Couldn't submit a count", other).await {
                     return;

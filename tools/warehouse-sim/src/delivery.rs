@@ -148,8 +148,23 @@ impl Areas {
     }
 }
 
-/// Simulated seconds from now until the next `HH:MM` (a full day if it's this minute).
+/// Simulated seconds from now until the next `HH:MM` (a full day if it's this minute). In real
+/// time it's the actual next `HH:MM` on the site's clock, so the night the clocks change
+/// doesn't send a crew out an hour early or late.
 fn until(ctx: &Ctx, at: &str) -> f64 {
+    if ctx.clock.live() {
+        let next = common_runtime::site_time::parse_time(at)
+            .ok()
+            .and_then(|t| {
+                common_runtime::site_time::next_at(
+                    chrono::Utc::now() + chrono::Duration::seconds(1),
+                    &[t],
+                )
+            });
+        if let Some(next) = next {
+            return ctx.clock.until(next).max(1.0);
+        }
+    }
     let target = time_of_day(at).unwrap_or(0.0);
     let gap = (target - ctx.clock.time_of_day()).rem_euclid(DAY);
     if gap < 1.0 {

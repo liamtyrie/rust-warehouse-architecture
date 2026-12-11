@@ -16,6 +16,10 @@ const INBOX_COLLECTION: &str = "processed_events";
 
 /// How long published records are kept before MongoDB's TTL monitor deletes them.
 const SENT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long a consumer remembers an event it has handled. Longer than any topic keeps a
+/// message (7 days, 30 for dead letters, which can be replayed), so nothing still deliverable
+/// is forgotten, while the collection stops growing for ever.
+const PROCESSED_RETENTION: Duration = Duration::from_secs(35 * 24 * 60 * 60);
 
 /// A record that an incoming event has been handled. `_id` is the incoming `event_id`, so the
 /// unique `_id` index is what makes de-duplication race-free.
@@ -122,6 +126,18 @@ impl Outbox {
                     .options(IndexOptions::builder().expire_after(SENT_RETENTION).build())
                     .build(),
             ])
+            .await?;
+        self.inbox
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "processed_at": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .expire_after(PROCESSED_RETENTION)
+                            .build(),
+                    )
+                    .build(),
+            )
             .await?;
         Ok(())
     }

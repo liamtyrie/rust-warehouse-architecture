@@ -62,10 +62,18 @@ pub async fn trucks(ctx: Ctx, popularity: Arc<Popularity>) {
                 continue;
             }
         };
+        let apis = &ctx.config.apis;
+        let on_the_way = match supply::on_the_way(&ctx.api, &apis.inbound, &apis.stow).await {
+            Ok(units) => units,
+            Err(e) => {
+                tracing::warn!("Supplier couldn't see what's already on its way: {e}");
+                continue;
+            }
+        };
         let lines = supply::order(
             &popularity,
             &available,
-            &ctx.pipeline.on_the_way(ctx.clock.now()),
+            &on_the_way,
             inbound.reorder_days,
             inbound.target_days,
             between(inbound.skus_per_truck) as usize,
@@ -74,10 +82,6 @@ pub async fn trucks(ctx: Ctx, popularity: Arc<Popularity>) {
         );
         if lines.is_empty() {
             continue;
-        }
-        let now = ctx.clock.now();
-        for &(sku, cases, per_case) in &lines {
-            ctx.pipeline.add(now, sku, cases * per_case);
         }
         let shipment_id = rand::rng().random_range(1_000_000..10_000_000_u64);
         let cases: Vec<_> = lines

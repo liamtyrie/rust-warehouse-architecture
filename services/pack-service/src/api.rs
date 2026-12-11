@@ -452,7 +452,12 @@ struct PackerRequest {
     packer_id: String,
 }
 
-/// Give a packer the oldest picked order, or the one they already have.
+/// An order claimed this long ago and still not packed is offered to the next packer: whoever
+/// had it has gone (it's longer than any break).
+const CLAIM_TIMEOUT_MS: i64 = 45 * 60 * 1000;
+
+/// Give a packer the oldest picked order, or the one they already have. An order someone
+/// claimed over 45 minutes ago and hasn't packed is up for grabs again.
 ///
 /// - 201 new, 200 resumed, 204 nothing to pack.
 async fn claim(State(outbox): State<Outbox>, Json(request): Json<PackerRequest>) -> Response {
@@ -468,9 +473,14 @@ async fn claim(State(outbox): State<Outbox>, Json(request): Json<PackerRequest>)
             return Ok::<_, mongodb::error::Error>(Some((StatusCode::OK, mine)));
         }
         // One document, updated atomically: two packers can't claim the same order.
+        let stale = DateTime::from_millis(DateTime::now().timestamp_millis() - CLAIM_TIMEOUT_MS);
         let claimed = jobs(&outbox)
             .find_one_and_update(
-                doc! { "status": "waiting" },
+                doc! { "$or": [
+                    { "status": "waiting" },
+                    // Claimed, but left: the packer went home mid-order.
+                    { "status": "packing", "claimed_at": { "$lt": stale } },
+                ] },
                 doc! { "$set": {
                     "status": "packing",
                     "packer_id": &packer_id,
@@ -496,6 +506,8 @@ async fn claim(State(outbox): State<Outbox>, Json(request): Json<PackerRequest>)
 enum Packed {
     Done(Box<PackJob>),
     NotFound,
+    /// Not claimed by this packer (unclaimed, or someone else's).
+    NotYours(Option<String>),
     Repacked,
     UnknownProduct(u64),
 }
@@ -503,7 +515,8 @@ enum Packed {
 /// Pack the order into the recommended cartons, print the labels (carrier and tracking number
 /// per package) and publish `OrderPacked`, in one transaction.
 ///
-/// - 200 with the packed job; 404 unknown; 409 already packed; 422 a product we can't size.
+/// - 200 with the packed job; 404 unknown; 409 already packed, or not claimed by this packer;
+///   422 a product we can't size.
 async fn pack(
     State(outbox): State<Outbox>,
     Path(order_id): Path<String>,
@@ -533,6 +546,13 @@ async fn pack(
             format!("nothing to pack for {order_id}"),
         ),
         Ok(Packed::Repacked) => error(StatusCode::CONFLICT, "already packed"),
+        Ok(Packed::NotYours(None)) => {
+            error(StatusCode::CONFLICT, "claim this order before packing it")
+        }
+        Ok(Packed::NotYours(Some(other))) => error(
+            StatusCode::CONFLICT,
+            format!("{other} has this order now; claim another"),
+        ),
         Ok(Packed::UnknownProduct(sku)) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("no size or weight for SKU {sku} yet; can't choose a carton"),
@@ -555,6 +575,10 @@ async fn try_pack(outbox: &Outbox, order_id: &str, packer_id: &str) -> Result<Pa
         uow.abort().await;
         return Ok(Packed::Repacked);
     }
+    if job.status != JobStatus::Packing || job.packer_id.as_deref() != Some(packer_id) {
+        uow.abort().await;
+        return Ok(Packed::NotYours(job.packer_id));
+    }
     let found = load_products(outbox, job.items.iter().map(|i| i.sku).collect()).await?;
     let planned = match recommend(&job, &found) {
         Ok(planned) => planned,
@@ -572,7 +596,7 @@ async fn try_pack(outbox: &Outbox, order_id: &str, packer_id: &str) -> Result<Pa
     let now_bson = DateTime::from_millis(now.timestamp_millis());
     let packed = jobs(outbox)
         .find_one_and_update(
-            doc! { "_id": order_id, "status": { "$ne": "packed" } },
+            doc! { "_id": order_id, "status": "packing", "packer_id": packer_id },
             doc! { "$set": {
                 "status": "packed",
                 "packer_id": packer_id,

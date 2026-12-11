@@ -1,6 +1,8 @@
 //! Problem Solve: someone on every shift works through the open cases, oldest first. Stock
-//! that wouldn't fit goes back to stow once; if it comes back again it's returned to the
-//! supplier. Damaged stock goes back to the supplier, or is liquidated, donated or disposed of.
+//! that wouldn't fit goes back to stow, unless the same product bounced straight back from a
+//! restow in the last couple of hours, when it's returned to the supplier; stock no bin could
+//! ever take goes back to the supplier at once. Damaged stock goes back to the supplier, or is
+//! liquidated, donated or disposed of.
 
 use std::collections::HashMap;
 
@@ -27,11 +29,15 @@ const DAMAGED: [(&str, f64); 4] = [
     ("dispose", 0.20),
 ];
 
+/// A product sent back to stow that's back here within this long still has no room, so it's
+/// returned rather than restowed again. Later on, space has had time to free up.
+const BOUNCED_WITHIN_SECS: f64 = 2.0 * 3600.0;
+
 pub async fn solver(ctx: Ctx, n: u32) {
     let me = Role::ProblemSolver.worker_id(n);
     let api = &ctx.config.apis.problem_solve;
-    // Products this person has already sent back to stow for want of space.
-    let mut restowed: HashMap<u64, u32> = HashMap::new();
+    // When this person last sent each product back to stow for want of space.
+    let mut restowed: HashMap<u64, f64> = HashMap::new();
     while ctx.clock_in(Role::ProblemSolver, n).await {
         let cases: Vec<Case> = match ctx
             .api
@@ -73,13 +79,22 @@ pub async fn solver(ctx: Ctx, n: u32) {
                 "return_to_vendor",
                 "Not in the catalog; back to the supplier",
             )
-        } else if restowed.get(&case.sku).copied().unwrap_or(0) == 0 {
-            ("restow", "Found room; back to stow")
-        } else {
+        } else if case.reason == "no_compatible_location" {
+            // No bin in the building could ever take it: restowing won't help.
+            (
+                "return_to_vendor",
+                "Nowhere in the building takes this; back to the supplier",
+            )
+        } else if restowed
+            .get(&case.sku)
+            .is_some_and(|at| ctx.clock.now() - at < BOUNCED_WITHIN_SECS)
+        {
             (
                 "return_to_vendor",
                 "Still no room after a restow; back to the supplier",
             )
+        } else {
+            ("restow", "Found room; back to stow")
         };
         match ctx
             .api
@@ -92,7 +107,7 @@ pub async fn solver(ctx: Ctx, n: u32) {
             Reply::Ok(_) => {
                 Stats::add(&ctx.stats.cases_resolved, 1);
                 if resolution == "restow" {
-                    *restowed.entry(case.sku).or_default() += 1;
+                    restowed.insert(case.sku, ctx.clock.now());
                     Stats::add(&ctx.stats.units_restowed, u64::from(case.quantity));
                 } else {
                     Stats::add(&ctx.stats.units_written_off, u64::from(case.quantity));

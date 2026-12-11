@@ -1,11 +1,14 @@
-//! Frees bin space when stock is picked out (`ItemPicked`), and corrects it when a count finds
-//! the books were wrong (`StockAdjusted`).
+//! Follows inventory's movements (`StockLevelChanged`): picks free bin space, and counts that
+//! corrected the books correct it too. Stow's own stows are already counted when they happen.
 //!
 //! Stow owns bin capacity, so it has to hear about stock leaving as well as arriving, or the
-//! building only ever fills up.
+//! building only ever fills up. It follows inventory's books rather than picks and counts
+//! directly: those arrive on different topics, and inventory decides how a late pick and a
+//! count fit together, so following its result keeps the two services in step.
 
 use async_trait::async_trait;
-use common_events::{inventory::StockAdjusted, picking::ItemPicked, DomainEvent, EventEnvelope};
+use common_events::inventory::{MovementReason, StockLevelChanged};
+use common_events::{DomainEvent, EventEnvelope};
 use common_kafka::{KafkaError, KafkaResult, MessageHandler};
 use common_outbox::{Outbox, OutboxError};
 use mongodb::bson::doc;
@@ -24,8 +27,7 @@ enum PickError {
     UnknownProduct(u64),
 }
 
-/// Stock leaving bins (picks) and corrections (counts). One handler type, registered for both
-/// topics.
+/// Inventory's movements, applied to bin space.
 pub struct PickHandler {
     outbox: Outbox,
     bins: Collection<Bin>,
@@ -44,45 +46,30 @@ impl PickHandler {
         }
     }
 
-    /// Give back the units' volume and weight to the bin (and its bay).
-    async fn on_item_picked(&self, incoming: &EventEnvelope<ItemPicked>) -> Result<(), PickError> {
-        let Some(mut uow) = self.outbox.begin_for_event(incoming).await? else {
-            return Ok(());
-        };
-        let picked = &incoming.payload;
-        self.change_units(
-            &mut uow,
-            picked.sku,
-            &picked.bin_id,
-            -i64::from(picked.quantity),
-        )
-        .await?;
-        uow.commit().await?;
-        Ok(())
-    }
-
-    /// A count corrected the books: the bin holds `delta` more (or fewer) units than stow
-    /// thought, so its space is corrected too.
-    async fn on_stock_adjusted(
+    /// Apply one of inventory's movements to the bin's space, unless it's a stow (stow
+    /// counted that when it happened).
+    async fn on_stock_level_changed(
         &self,
-        incoming: &EventEnvelope<StockAdjusted>,
+        incoming: &EventEnvelope<StockLevelChanged>,
     ) -> Result<(), PickError> {
-        let adjusted = &incoming.payload;
-        if adjusted.delta == 0 {
+        let change = &incoming.payload;
+        if change.reason == MovementReason::Stow || change.delta == 0 {
             return Ok(());
         }
         let Some(mut uow) = self.outbox.begin_for_event(incoming).await? else {
             return Ok(());
         };
-        self.change_units(&mut uow, adjusted.sku, &adjusted.bin_id, adjusted.delta)
+        self.change_units(&mut uow, change.sku, &change.bin_id, change.delta)
             .await?;
         uow.commit().await?;
-        tracing::info!(
-            bin_id = adjusted.bin_id,
-            sku = adjusted.sku,
-            delta = adjusted.delta,
-            "Bin space corrected to count"
-        );
+        if change.reason == MovementReason::Adjustment {
+            tracing::info!(
+                bin_id = change.bin_id,
+                sku = change.sku,
+                delta = change.delta,
+                "Bin space corrected to count"
+            );
+        }
         Ok(())
     }
 
@@ -218,20 +205,16 @@ impl PickHandler {
 #[async_trait]
 impl MessageHandler for PickHandler {
     async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
-        let incoming: EventEnvelope<serde_json::Value> = serde_json::from_slice(payload)?;
-        let result = match incoming.event_type.as_str() {
-            ItemPicked::EVENT_TYPE => self.on_item_picked(&serde_json::from_slice(payload)?).await,
-            StockAdjusted::EVENT_TYPE => {
-                self.on_stock_adjusted(&serde_json::from_slice(payload)?)
-                    .await
-            }
-            other => {
-                return Err(KafkaError::Rejected(format!(
-                    "unexpected event type {other}"
-                )))
-            }
-        };
-        result.map_err(|e| KafkaError::Handler(e.to_string()))
+        let incoming: EventEnvelope<StockLevelChanged> = serde_json::from_slice(payload)?;
+        if incoming.event_type != StockLevelChanged::EVENT_TYPE {
+            return Err(KafkaError::Rejected(format!(
+                "unexpected event type {}",
+                incoming.event_type
+            )));
+        }
+        self.on_stock_level_changed(&incoming)
+            .await
+            .map_err(|e| KafkaError::Handler(e.to_string()))
     }
 }
 

@@ -11,6 +11,10 @@ pub struct BinStock {
     pub bin_id: String,
     pub on_hand: i64,
     pub updated_at: DateTime,
+    /// When the bin was last counted. A pick made before then is already in the count, so it
+    /// mustn't come off `on_hand` again if it arrives after the count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted_at: Option<DateTime>,
 }
 
 impl BinStock {
@@ -48,5 +52,10 @@ pub struct LedgerEntry {
     pub bin_on_hand_after: i64,
     pub sku_on_hand_after: i64,
     pub correlation_id: String,
+    /// When inventory recorded it.
     pub occurred_at: DateTime,
+    /// When it happened in the building (the pick, stow or count), which can be well before
+    /// it's recorded. Counts compare against this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_at: Option<DateTime>,
 }

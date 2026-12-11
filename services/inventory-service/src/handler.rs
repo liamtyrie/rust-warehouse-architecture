@@ -12,13 +12,22 @@ use common_kafka::MessageHandler;
 use common_kafka::{KafkaError, KafkaResult};
 use common_outbox::{Outbox, OutboxError, UnitOfWork};
 use mongodb::{
-    bson::{doc, DateTime},
+    bson::{doc, to_bson, DateTime, Document},
     options::ReturnDocument,
     Collection,
 };
 
 use crate::allocation::{AllocationError, Allocations, RequestStatus};
 use crate::model::{BinStock, LedgerEntry, SkuStock};
+
+/// One change to a bin's stock, and when it happened in the building.
+struct Movement<'a> {
+    sku: u64,
+    bin_id: &'a str,
+    delta: i64,
+    reason: MovementReason,
+    at: chrono::DateTime<Utc>,
+}
 
 #[derive(Debug, thiserror::Error)]
 enum InventoryError {
@@ -72,10 +81,13 @@ impl InventoryHandler {
             .apply_movement(
                 &mut uow,
                 incoming,
-                stowed.sku,
-                &stowed.bin_id,
-                i64::from(stowed.quantity),
-                MovementReason::Stow,
+                Movement {
+                    sku: stowed.sku,
+                    bin_id: &stowed.bin_id,
+                    delta: i64::from(stowed.quantity),
+                    reason: MovementReason::Stow,
+                    at: stowed.stowed_at,
+                },
             )
             .await?;
         let filled = self
@@ -99,6 +111,31 @@ impl InventoryHandler {
         Ok(())
     }
 
+    /// Release `units` of a pick's reservation, in the bin and for the SKU.
+    async fn release_reservation(
+        &self,
+        uow: &mut UnitOfWork,
+        sku: u64,
+        bin_key: &str,
+        units: i64,
+    ) -> Result<(), InventoryError> {
+        self.bin_stock
+            .update_one(
+                doc! { "_id": bin_key },
+                doc! { "$inc": { "reserved": -units } },
+            )
+            .session(uow.session())
+            .await?;
+        self.sku_stock
+            .update_one(
+                doc! { "_id": sku as i64 },
+                doc! { "$inc": { "reserved": -units } },
+            )
+            .session(uow.session())
+            .await?;
+        Ok(())
+    }
+
     /// Apply a stock movement within the caller's transaction: update both balances, append to
     /// the ledger and stage a `StockLevelChanged` event.
     ///
@@ -108,11 +145,15 @@ impl InventoryHandler {
         &self,
         uow: &mut UnitOfWork,
         cause: &EventEnvelope<C>,
-        sku: u64,
-        bin_id: &str,
-        delta: i64,
-        reason: MovementReason,
+        movement: Movement<'_>,
     ) -> Result<StockLevelChanged, InventoryError> {
+        let Movement {
+            sku,
+            bin_id,
+            delta,
+            reason,
+            at: event_at,
+        } = movement;
         let now = DateTime::now();
         let bin_key = BinStock::key(sku, bin_id);
 
@@ -159,6 +200,7 @@ impl InventoryHandler {
                 sku_on_hand_after: total.on_hand,
                 correlation_id: cause.correlation_id.clone(),
                 occurred_at: now,
+                event_at: Some(DateTime::from_millis(event_at.timestamp_millis())),
             })
             .session(uow.session())
             .await?;
@@ -283,31 +325,46 @@ impl PickHandler {
         };
         let picked = &incoming.payload;
         let units = i64::from(picked.quantity);
+        let key = BinStock::key(picked.sku, &picked.bin_id);
+        let picked_at = DateTime::from_millis(picked.picked_at.timestamp_millis());
+        // Picks and counts arrive on different topics. If the bin was counted after this pick,
+        // the count already left these units out: only the reservation is released.
+        let counted_at = inventory
+            .bin_stock
+            .find_one(doc! { "_id": &key })
+            .session(uow.session())
+            .await?
+            .and_then(|b| b.counted_at);
+        if let Some(counted_at) = counted_at.filter(|c| *c >= picked_at) {
+            inventory
+                .release_reservation(&mut uow, picked.sku, &key, units)
+                .await?;
+            uow.commit().await?;
+            tracing::info!(
+                order_id = picked.order_id,
+                sku = picked.sku,
+                bin_id = picked.bin_id,
+                quantity = picked.quantity,
+                counted_at = %counted_at,
+                "Pick arrived after a later count of its bin, which already took it into account"
+            );
+            return Ok(());
+        }
         let change = inventory
             .apply_movement(
                 &mut uow,
                 incoming,
-                picked.sku,
-                &picked.bin_id,
-                -units,
-                MovementReason::Pick,
+                Movement {
+                    sku: picked.sku,
+                    bin_id: &picked.bin_id,
+                    delta: -units,
+                    reason: MovementReason::Pick,
+                    at: picked.picked_at,
+                },
             )
             .await?;
         inventory
-            .bin_stock
-            .update_one(
-                doc! { "_id": BinStock::key(picked.sku, &picked.bin_id) },
-                doc! { "$inc": { "reserved": -units } },
-            )
-            .session(uow.session())
-            .await?;
-        inventory
-            .sku_stock
-            .update_one(
-                doc! { "_id": picked.sku as i64 },
-                doc! { "$inc": { "reserved": -units } },
-            )
-            .session(uow.session())
+            .release_reservation(&mut uow, picked.sku, &key, units)
             .await?;
         uow.commit().await?;
 
@@ -465,31 +522,71 @@ impl CountHandler {
         };
         let count = &incoming.payload;
         let key = BinStock::key(count.sku, &count.bin_id);
-        let books_before = inventory
+        let counted_at = DateTime::from_millis(count.counted_at.timestamp_millis());
+        let bin = inventory
             .bin_stock
             .find_one(doc! { "_id": &key })
             .session(uow.session())
-            .await?
-            .map_or(0, |b| b.on_hand);
+            .await?;
+        let on_hand = bin.as_ref().map_or(0, |b| b.on_hand);
+        // A later count of this bin has already been applied: this one is out of date.
+        let superseded = bin
+            .as_ref()
+            .and_then(|b| b.counted_at)
+            .is_some_and(|last| last >= counted_at);
+        // Picks made after the count but recorded before it: the counter didn't see those
+        // units leave, and the books already have, so they stay off.
+        let picked_since = if superseded {
+            0
+        } else {
+            picked_since(inventory, &mut uow, count.sku, &count.bin_id, counted_at).await?
+        };
+        // The books as they stood when the counter counted.
+        let books_before = on_hand + picked_since;
         let counted = i64::from(count.counted);
-        let delta = counted - books_before;
+        let delta = if superseded {
+            0
+        } else {
+            counted - books_before
+        };
         if delta != 0 {
             inventory
                 .apply_movement(
                     &mut uow,
                     incoming,
-                    count.sku,
-                    &count.bin_id,
-                    delta,
-                    MovementReason::Adjustment,
+                    Movement {
+                        sku: count.sku,
+                        bin_id: &count.bin_id,
+                        delta,
+                        reason: MovementReason::Adjustment,
+                        at: count.counted_at,
+                    },
                 )
                 .await?;
+        }
+        if superseded {
+            tracing::warn!(
+                bin_id = count.bin_id,
+                sku = count.sku,
+                "Count arrived after a later count of the same bin; books left as they are"
+            );
         }
         inventory
             .bin_stock
             .update_one(
                 doc! { "_id": &key, "holds": { "$gt": 0 } },
                 doc! { "$inc": { "holds": -1_i64 } },
+            )
+            .session(uow.session())
+            .await?;
+        // Picks made before this moment are in the count (see `PickHandler`).
+        inventory
+            .bin_stock
+            .update_one(
+                doc! { "_id": &key },
+                doc! { "$max": {
+                    "counted_at": DateTime::from_millis(count.counted_at.timestamp_millis())
+                } },
             )
             .session(uow.session())
             .await?;
@@ -528,6 +625,38 @@ impl CountHandler {
     }
 }
 
+/// Units picked from a bin after `since` that the books already reflect (as a positive number).
+async fn picked_since(
+    inventory: &InventoryHandler,
+    uow: &mut UnitOfWork,
+    sku: u64,
+    bin_id: &str,
+    since: DateTime,
+) -> Result<i64, InventoryError> {
+    let mut cursor = inventory
+        .ledger
+        .clone_with_type::<Document>()
+        .aggregate([
+            doc! { "$match": {
+                "sku": sku as i64,
+                "bin_id": bin_id,
+                "reason": to_bson(&MovementReason::Pick).map_err(mongodb::error::Error::from)?,
+                "event_at": { "$gt": since },
+            } },
+            doc! { "$group": { "_id": null, "units": { "$sum": "$delta" } } },
+        ])
+        .session(uow.session())
+        .await?;
+    let total = match cursor.next(uow.session()).await.transpose()? {
+        Some(row) => row
+            .get_i64("units")
+            .or_else(|_| row.get_i32("units").map(i64::from))
+            .unwrap_or(0),
+        None => 0,
+    };
+    Ok(-total)
+}
+
 #[async_trait]
 impl MessageHandler for CountHandler {
     async fn handle(&self, _key: &[u8], payload: &[u8]) -> KafkaResult<()> {
@@ -545,5 +674,107 @@ impl MessageHandler for CountHandler {
             }
         };
         result.map_err(|e| KafkaError::Handler(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    /// Needs MongoDB running as a replica set (`docker compose up`), for transactions. Uses a
+    /// database of its own and drops it. Run with `cargo test -p inventory-service -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs MongoDB"]
+    async fn picks_and_counts_agree_whichever_arrives_first() {
+        let name = format!(
+            "warehouse_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap()
+        );
+        let db = common_outbox::connect(&name).await.unwrap();
+        let outbox = Outbox::new(db.clone());
+        let picks = PickHandler(InventoryHandler::new(outbox.clone()));
+        let counts = CountHandler(InventoryHandler::new(outbox.clone()));
+        let start = Utc::now() - Duration::hours(1);
+
+        // Each bin holds 10, 1 of them reserved for an order.
+        for bin in ["EARLY", "LATE", "OLD"] {
+            db.collection::<Document>("bin_stock")
+                .insert_one(doc! {
+                    "_id": BinStock::key(7, bin), "sku": 7_i64, "bin_id": bin,
+                    "on_hand": 10_i64, "reserved": 1_i64, "updated_at": DateTime::now(),
+                })
+                .await
+                .unwrap();
+        }
+        db.collection::<Document>("sku_stock")
+            .insert_one(doc! { "_id": 7_i64, "on_hand": 30_i64, "reserved": 3_i64 })
+            .await
+            .unwrap();
+
+        let pick = |bin: &str, minutes: i64| {
+            EventEnvelope::new(ItemPicked {
+                pick_id: format!("pick-{bin}"),
+                pick_list_id: "list".into(),
+                order_id: "order".into(),
+                sku: 7,
+                bin_id: bin.into(),
+                quantity: 1,
+                tote_id: "tote".into(),
+                picker_id: "picker".into(),
+                picked_at: start + Duration::minutes(minutes),
+            })
+        };
+        let count = |bin: &str, counted: u32, minutes: i64| {
+            EventEnvelope::new(BinCounted {
+                count_id: format!("count-{bin}-{minutes}"),
+                sku: 7,
+                bin_id: bin.into(),
+                counted,
+                counter_id: "counter".into(),
+                counted_at: start + Duration::minutes(minutes),
+            })
+        };
+        let on_hand = |bin: &'static str| {
+            let db = db.clone();
+            async move {
+                db.collection::<Document>("bin_stock")
+                    .find_one(doc! { "_id": BinStock::key(7, bin) })
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get_i64("on_hand")
+                    .unwrap()
+            }
+        };
+
+        // Picked at :01, counted at :02 (9 left), but the count is recorded first.
+        counts.on_bin_counted(&count("EARLY", 9, 2)).await.unwrap();
+        picks.on_item_picked(&pick("EARLY", 1)).await.unwrap();
+        // Counted at :02 (10 there), picked at :03, but the pick is recorded first.
+        picks.on_item_picked(&pick("LATE", 3)).await.unwrap();
+        counts.on_bin_counted(&count("LATE", 10, 2)).await.unwrap();
+        // Two counts, recorded newest first: the older one changes nothing.
+        counts.on_bin_counted(&count("OLD", 8, 5)).await.unwrap();
+        counts.on_bin_counted(&count("OLD", 12, 4)).await.unwrap();
+
+        let results = (
+            on_hand("EARLY").await,
+            on_hand("LATE").await,
+            on_hand("OLD").await,
+        );
+        let reserved = db
+            .collection::<Document>("sku_stock")
+            .find_one(doc! { "_id": 7_i64 })
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i64("reserved")
+            .unwrap();
+        db.drop().await.unwrap();
+
+        assert_eq!(results, (9, 9, 8));
+        // Both picks released their reservation, whether or not they moved stock.
+        assert_eq!(reserved, 1);
     }
 }

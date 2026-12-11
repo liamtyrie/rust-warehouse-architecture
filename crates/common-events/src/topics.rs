@@ -142,15 +142,13 @@ pub fn spec(name: &str) -> Option<TopicSpec> {
     all().into_iter().find(|t| t.name == name)
 }
 
-/// Specs for a service: the topics it produces to, plus the topics it consumes and their
-/// dead-letter topics (it produces to those when giving up on a message).
+/// Specs for a service: the topics it produces to and consumes, each with its dead-letter
+/// topic. Consumers write to those when giving up on a message; producers create them too, so
+/// a topic nothing consumes yet still has the dead-letter topic `all()` declares for it.
 pub fn for_service(produces: &[&str], consumes: &[&str]) -> Vec<TopicSpec> {
     let mut specs: Vec<TopicSpec> = Vec::new();
     let known = |name: &str| spec(name).unwrap_or_else(|| panic!("unknown topic {name}"));
-    for name in produces {
-        specs.push(known(name));
-    }
-    for name in consumes {
+    for name in produces.iter().chain(consumes) {
         let topic = known(name);
         specs.push(topic.dead_letter());
         specs.push(topic);
@@ -174,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn for_service_includes_dead_letters_of_consumed_topics_only() {
+    fn for_service_includes_every_topics_dead_letter_topic() {
         let names: Vec<String> = for_service(&[ITEM_STOWED], &[ITEMS_RECEIVED])
             .into_iter()
             .map(|t| t.name)
@@ -184,7 +182,8 @@ mod tests {
             [
                 ITEMS_RECEIVED.to_string(),
                 dead_letter(ITEMS_RECEIVED),
-                ITEM_STOWED.to_string()
+                ITEM_STOWED.to_string(),
+                dead_letter(ITEM_STOWED),
             ]
         );
     }

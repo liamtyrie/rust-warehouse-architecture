@@ -294,6 +294,17 @@ async fn place(State(outbox): State<Outbox>, Json(request): Json<PlaceRequest>) 
             format!("sku {}: quantity must be 1 to {MAX_QUANTITY}", bad.sku),
         );
     }
+    // Lines for the same SKU are merged into one, so the limit applies to the total too.
+    let mut totals: HashMap<u64, u32> = HashMap::new();
+    for line in &request.lines {
+        *totals.entry(line.sku).or_default() += line.quantity;
+    }
+    if let Some((sku, total)) = totals.iter().find(|(_, total)| **total > MAX_QUANTITY) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            format!("sku {sku}: {total} units across its lines; at most {MAX_QUANTITY}"),
+        );
+    }
     let order_id = match request.order_id.map(|id| id.trim().to_string()) {
         Some(id) if id.is_empty() || id.len() > 64 => {
             return error(

@@ -14,7 +14,6 @@ struct Suggestion {
 
 #[derive(Deserialize)]
 struct Problem {
-    sku: u64,
     quantity: u32,
 }
 
@@ -62,7 +61,7 @@ pub async fn stower(ctx: Ctx, n: u32) {
             if !ctx.clock.wait(took).await {
                 return;
             }
-            let (sku, quantity) = (next.sku, next.quantity);
+            let quantity = next.quantity;
             match ctx
                 .api
                 .post::<Tote>(
@@ -73,7 +72,6 @@ pub async fn stower(ctx: Ctx, n: u32) {
             {
                 Reply::Ok(updated) => {
                     Stats::add(&ctx.stats.units_stowed, u64::from(quantity));
-                    ctx.pipeline.arrived(sku, quantity);
                     tote = updated;
                 }
                 // The tote changed under us: claiming again resumes it with a fresh suggestion.
@@ -95,9 +93,6 @@ pub async fn stower(ctx: Ctx, n: u32) {
         }
         if tote.status == "done" {
             Stats::add(&ctx.stats.totes_stowed, 1);
-            for p in &tote.problems {
-                ctx.pipeline.arrived(p.sku, p.quantity);
-            }
             let to_problem_solve: u32 = tote.problems.iter().map(|p| p.quantity).sum();
             if to_problem_solve > 0 {
                 Stats::add(

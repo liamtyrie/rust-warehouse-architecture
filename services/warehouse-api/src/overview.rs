@@ -25,7 +25,11 @@ const FLOW: &[(&str, &str, &[&str])] = &[
     ),
     (topics::ITEMS_RECEIVED, "inbound-relay", &["stow-service"]),
     (topics::ITEM_STOWED, "stow-service", &["inventory-service"]),
-    (topics::STOCK_LEVEL_CHANGED, "inventory-service", &[]),
+    (
+        topics::STOCK_LEVEL_CHANGED,
+        "inventory-service",
+        &["stow-service.stock-levels"],
+    ),
     (
         topics::PROBLEM_REPORTED,
         "inbound-relay, stow-service",
@@ -49,7 +53,7 @@ const FLOW: &[(&str, &str, &[&str])] = &[
     (
         topics::ITEM_PICKED,
         "pick-service",
-        &["inventory-service.picks", "stow-service.picks"],
+        &["inventory-service.picks"],
     ),
     (
         topics::ORDER_PICKING,
@@ -69,7 +73,7 @@ const FLOW: &[(&str, &str, &[&str])] = &[
     (
         topics::STOCK_ADJUSTMENTS,
         "inventory-service",
-        &["stow-service.adjustments", "icqa-service.adjustments"],
+        &["icqa-service.adjustments"],
     ),
     (
         topics::ORDER_PACKED,

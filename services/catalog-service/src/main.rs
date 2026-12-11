@@ -13,7 +13,7 @@
 
 mod api;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -135,6 +135,8 @@ struct SyncReport {
     updated: usize,
     unchanged: usize,
     invalid: usize,
+    /// Rows for a SKU an earlier row in the same file already gave.
+    duplicates: usize,
 }
 
 async fn sync_catalog(
@@ -153,6 +155,7 @@ async fn sync_catalog(
 
     let mut report = SyncReport::default();
     let mut reader = csv::Reader::from_path(csv_path)?;
+    let mut seen = HashSet::new();
 
     for (line, row) in reader.deserialize::<ProductRow>().enumerate() {
         let row = match row {
@@ -166,6 +169,17 @@ async fn sync_catalog(
         if let Err(reason) = validate(&row) {
             tracing::warn!(sku = row.sku, "Skipping invalid product: {reason}");
             report.invalid += 1;
+            continue;
+        }
+        // Two rows for one SKU would both become the same new version, and the services
+        // holding copies would keep whichever they saw first. The first row in the file wins.
+        if !seen.insert(row.sku) {
+            tracing::warn!(
+                sku = row.sku,
+                line = line + 2,
+                "Skipping a second row for the same SKU; the first one is used"
+            );
+            report.duplicates += 1;
             continue;
         }
 
@@ -273,6 +287,7 @@ async fn import(csv: Option<String>) -> Result<(), BoxError> {
         updated = report.updated,
         unchanged = report.unchanged,
         invalid = report.invalid,
+        duplicates = report.duplicates,
         "Catalog synchronised (events will be published by the running service)"
     );
     Ok(())

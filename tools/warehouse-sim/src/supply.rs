@@ -6,7 +6,6 @@
 //! and keep coming.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use rand::RngExt;
 use serde::Deserialize;
@@ -15,46 +14,35 @@ use serde_json::json;
 use crate::outbound::Popularity;
 use crate::sim::{Api, Reply};
 
-/// Units sent by suppliers that haven't reached a bin yet: on trucks, on the dock, in totes.
-/// Stowing (or sending to Problem Solve) takes them off; anything not accounted for within a
-/// day is forgotten, so damaged or lost units are reordered.
-#[derive(Default)]
-pub struct Pipeline {
-    /// (simulated time sent, sku, units still on their way), oldest first.
-    entries: Mutex<Vec<(f64, u64, u32)>>,
+#[derive(Deserialize)]
+struct InFlightRow {
+    sku: u64,
+    units: i64,
 }
 
-const PIPELINE_SECS: f64 = 24.0 * 3600.0;
-
-impl Pipeline {
-    pub fn add(&self, now: f64, sku: u64, units: u32) {
-        self.entries.lock().unwrap().push((now, sku, units));
-    }
-
-    /// Units of `sku` that have arrived somewhere (a bin, or Problem Solve).
-    pub fn arrived(&self, sku: u64, mut units: u32) {
-        let mut entries = self.entries.lock().unwrap();
-        for entry in entries.iter_mut().filter(|e| e.1 == sku) {
-            let take = units.min(entry.2);
-            entry.2 -= take;
-            units -= take;
-            if units == 0 {
-                break;
-            }
+/// Units suppliers have sent that aren't on a shelf yet, per sku, as the building has them:
+/// cases not yet received (inbound) plus units waiting in totes (stow, including any Problem
+/// Solve sent back). Read fresh each time, so a restarted simulation doesn't order again what's
+/// already coming, and restowed units aren't counted twice. Damaged or lost units drop out and
+/// get reordered.
+pub async fn on_the_way(api: &Api, inbound: &str, stow: &str) -> Result<HashMap<u64, u32>, String> {
+    let mut totals: HashMap<u64, u32> = HashMap::new();
+    for (what, url) in [
+        ("cases in flight", format!("{inbound}/api/cases/in-flight")),
+        (
+            "totes in flight",
+            format!("{stow}/api/stow-totes/in-flight"),
+        ),
+    ] {
+        let rows: Vec<InFlightRow> = match api.get(&url).await {
+            Reply::Ok(rows) => rows,
+            other => return Err(describe(what, other)),
+        };
+        for row in rows {
+            *totals.entry(row.sku).or_default() += row.units.max(0) as u32;
         }
-        entries.retain(|e| e.2 > 0);
     }
-
-    /// Units on their way, per sku.
-    pub fn on_the_way(&self, now: f64) -> HashMap<u64, u32> {
-        let mut entries = self.entries.lock().unwrap();
-        entries.retain(|e| now - e.0 < PIPELINE_SECS);
-        let mut totals = HashMap::new();
-        for (_, sku, units) in entries.iter() {
-            *totals.entry(*sku).or_default() += units;
-        }
-        totals
-    }
+    Ok(totals)
 }
 
 #[derive(Deserialize)]
@@ -206,21 +194,4 @@ pub async fn restock(
         "Building stocked"
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_pipeline_counts_what_is_on_its_way() {
-        let p = Pipeline::default();
-        p.add(0.0, 1, 10);
-        p.add(10.0, 1, 5);
-        p.add(10.0, 2, 3);
-        p.arrived(1, 12);
-        assert_eq!(p.on_the_way(20.0), HashMap::from([(1, 3), (2, 3)]));
-        // Forgotten after a day.
-        assert!(p.on_the_way(PIPELINE_SECS + 11.0).is_empty());
-    }
 }

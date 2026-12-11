@@ -481,6 +481,16 @@ fn two_opt(depot: Point, points: &[Point], tour: &mut [usize]) {
 }
 
 /// Length of the round trip depot → points in this order → depot, straight-line km.
+/// The delivery window a customer is given for a planned arrival, all in minutes after
+/// midnight: windows `window` long start every `step` from the first drop, and the earliest one
+/// with the arrival at least an hour (or a quarter of the window) inside its end is chosen.
+pub fn window(first_drop: f64, eta: f64, window: f64, step: f64) -> (f64, f64) {
+    let margin = 60.0_f64.min(window / 4.0);
+    let k = ((eta - first_drop - window + margin) / step).ceil().max(0.0);
+    let start = first_drop + k * step;
+    (start, start + window)
+}
+
 #[cfg(test)]
 fn tour_km(depot: Point, points: &[Point], order: &[usize]) -> f64 {
     let mut at = depot;
@@ -722,5 +732,17 @@ mod tests {
         assert!(r.return_km > 40.0, "Whitby is a long way back: {}", r.return_km);
         let s = &r.stops[0];
         assert!((s.drive_mins - s.leg_km / 45.0 * 60.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn windows_hold_the_arrival_comfortably() {
+        let h = |x: f64| x * 60.0;
+        let w = |eta: f64| window(h(10.0), h(eta), h(4.0), h(2.0));
+        assert_eq!(w(10.25), (h(10.0), h(14.0)));
+        assert_eq!(w(13.0), (h(10.0), h(14.0)));
+        assert_eq!(w(13.5), (h(12.0), h(16.0)));
+        assert_eq!(w(19.0), (h(16.0), h(20.0)));
+        // Never before the first drop, even for an early arrival.
+        assert_eq!(w(9.0), (h(10.0), h(14.0)));
     }
 }

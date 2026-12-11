@@ -685,6 +685,8 @@ export interface ShippingSummary {
   /** …and large items per two-person partner trailer. */
   two_person_capacity: number
   departure_interval_secs: number
+  /** Local times ("HH:MM") the trunk to the partner's hub leaves; a partner trailer waits for the next one. */
+  two_person_departs: string[]
 }
 
 // ── inbound-relay: the receiving dock ──────────────────────────────────────────────────────
@@ -894,8 +896,21 @@ export type HeldReason = "van_busy" | "van_full" | "too_big" | "unknown_area"
 // GET /api/services/delivery-service/depot/summary
 export interface DepotSummary {
   depot: string
+  /** Local "HH:MM": when the hub plans the next day's routes, and the first drop of the day. */
+  plan_at: string
+  first_drop: string
+  /** The next scheduled plan (ISO). */
+  next_plan_at: string | null
+  /** The most recent day planned. */
+  last_plan: {
+    delivery_date: string
+    planned_at: string | null
+    routes: number
+    stops: number
+    held: number
+  } | null
   parcels: Record<ParcelStatus, number>
-  /** Parcels at the hub that didn't make a route. */
+  /** Parcels that didn't make a route (at the hub or on their way). */
   held: number
   linehaul_in_transit: number
   routes_planned: number
@@ -922,6 +937,10 @@ export interface RouteStop {
   leg_km: number
   drive_mins: number
   service_mins: number
+  /** When the plan has the crew arriving, and the window the customer was given (ISO). */
+  eta: string | null
+  window_start: string | null
+  window_end: string | null
   status: StopStatus
   completed_at: string | null
   installed: boolean
@@ -930,12 +949,16 @@ export interface RouteStop {
   reason: string | null
 }
 
-// GET /api/services/delivery-service/routes?status=&van=&limit=   (newest first)
+// GET /api/services/delivery-service/routes?status=&van=&date=YYYY-MM-DD&limit=   (newest first)
 // GET /api/services/delivery-service/routes/{route_id}
 export interface RouteRow {
   route_id: string
   van: string
   area: string
+  /** The day it's for, "YYYY-MM-DD" (a van has one route a day). */
+  delivery_date: string
+  /** When the crew leaves the hub to reach stop 1 at the first drop (ISO). */
+  depart_at: string | null
   status: RouteStatus
   crew: string | null
   stops_total: number
@@ -971,7 +994,7 @@ export interface Van {
   districts: { code: string; town: string }[]
   /** Parcels at the hub for this area, not on a route. */
   waiting: number
-  /** The active route, or the most recent one. */
+  /** The earliest route not yet complete (today's, or tomorrow's once today's is done), else the last one. */
   route: RouteRow | null
 }
 
@@ -1006,6 +1029,11 @@ export interface Parcel {
   route_id: string | null
   stop: number | null
   waiting_since: string | null
+  /** Unloaded at the hub (a parcel on tonight's trunk can be planned before it arrives). */
+  at_hub: boolean
+  delivery_date: string | null
+  window_start: string | null
+  window_end: string | null
   delivered_at: string | null
   installed: boolean
   recycled: boolean
@@ -1013,8 +1041,11 @@ export interface Parcel {
   updated_at: string
 }
 
-// POST /api/services/delivery-service/routes/plan  body {}
+// POST /api/services/delivery-service/routes/plan?date=YYYY-MM-DD  body {}
+//   Plans that day (default tomorrow; today before the first drop). Routes for the day that
+//   haven't left are planned again with everything else. The hub also does this itself at plan_at.
 export interface PlanResult {
+  delivery_date: string
   routes: RouteRow[]
   held: { package_id: string; reason: HeldReason }[]
 }
@@ -1054,6 +1085,11 @@ export interface TrackedParcel {
   stops_ahead: number | null
   /** At the plan's pace, from where the crew is now (route out only). */
   minutes_away: number | null
+  /** The day it's booked for, the customer's window and the planned arrival (ISO). */
+  delivery_date: string | null
+  window_start: string | null
+  window_end: string | null
+  planned_eta: string | null
   delivered_at: string | null
   installed: boolean
   recycled: boolean

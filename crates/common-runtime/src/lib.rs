@@ -7,12 +7,14 @@
 //! - [`health`]: `/healthz` (liveness) and `/readyz` (readiness) over HTTP, fed by periodic
 //!   dependency checks ([`checks`]).
 //! - [`api`]: small helpers for each service's read-only `/api` routes.
+//! - [`site_time`]: the building's local time (UK), for things that happen at set times of day.
 
 pub mod api;
 pub mod checks;
 pub mod health;
 pub mod logging;
 pub mod shutdown;
+pub mod site_time;
 
 pub use health::Health;
 pub use logging::init_logging;

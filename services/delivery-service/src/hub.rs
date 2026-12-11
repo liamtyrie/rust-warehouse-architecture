@@ -1,14 +1,21 @@
-//! The partner's hub: trailers arriving, the daily route plan, and crews out on their routes.
+//! The partner's hub: trailers arriving, the nightly route plan, and crews out on their routes.
+//!
+//! The trunk leaves the building in the evening; at the schedule's `plan_at` the hub plans the
+//! next day's routes from its manifest and what's already at the hub, and gives each customer a
+//! delivery window. The trailer is unloaded overnight; in the morning each crew loads its van
+//! and sets off to reach stop 1 at the first-drop time, once every parcel for it is in.
 //!
 //! Each operation runs in one MongoDB transaction (retried on write conflicts), so a parcel's
-//! status always matches the route it's on: planning claims only parcels still at the hub,
-//! and a van has one active route at a time (a unique index).
+//! status always matches the route it's on: planning claims only parcels not on a route yet,
+//! and a van has one route a day (a unique index).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{Duration as Minutes, NaiveDate, NaiveTime, Timelike, Utc};
 use common_events::orders::DeliveryService;
+use common_runtime::site_time::{at_local, day_label, local_date, local_time};
 use common_events::shipping::TrailerDeparted;
 use common_outbox::{is_duplicate_key, Outbox, OutboxError, UnitOfWork};
 use futures_util::TryStreamExt;
@@ -112,6 +119,8 @@ pub struct StopReport {
 }
 
 pub struct PlanResult {
+    /// The day planned for, "YYYY-MM-DD".
+    pub delivery_date: String,
     pub routes: Vec<Route>,
     pub held: Vec<(String, HoldReason)>,
 }
@@ -123,6 +132,8 @@ pub struct Hub {
     pub linehaul: Collection<Linehaul>,
     pub parcels: Collection<Parcel>,
     pub routes: Collection<Route>,
+    /// One per day planned (`_id` "YYYY-MM-DD"): when, and what came of it.
+    pub plans: Collection<Document>,
 }
 
 fn route_id() -> String {
@@ -145,6 +156,7 @@ impl Hub {
             linehaul: db.collection("linehaul"),
             parcels: db.collection("parcels"),
             routes: db.collection("routes"),
+            plans: db.collection("plans"),
             config: Arc::new(config),
             outbox,
         }
@@ -207,7 +219,11 @@ impl Hub {
                     attempts: 0,
                     route_id: None,
                     stop: None,
-                    waiting_since: None,
+                    waiting_since: Some(departed_at),
+                    at_hub: false,
+                    delivery_date: None,
+                    window_start: None,
+                    window_end: None,
                     delivered_at: None,
                     installed: false,
                     recycled: false,
@@ -231,8 +247,9 @@ impl Hub {
         Ok(())
     }
 
-    /// A linehaul trailer has reached the hub and been unloaded. Parcels with an address in
-    /// one of the areas wait for a route; the rest go to exceptions.
+    /// A linehaul trailer has reached the hub and been unloaded. Parcels already planned onto a
+    /// route stay on it; others with an address in one of the areas wait for a route; the rest
+    /// go to exceptions.
     pub async fn arrive(&self, trailer_id: &str) -> Result<Linehaul, HubError> {
         transaction!(self.outbox, |uow| self.arrive_in(&mut uow, trailer_id).await)
     }
@@ -263,9 +280,19 @@ impl Hub {
         let arrived = format!("Arrived at {}", self.config.depot.name);
         self.parcels
             .update_many(
+                doc! { "trailer_id": trailer_id, "status": "planned" },
+                doc! {
+                    "$set": { "at_hub": true, "updated_at": now },
+                    "$push": { "history": scan(ParcelStatus::Planned, &arrived)? },
+                },
+            )
+            .session(uow.session())
+            .await?;
+        self.parcels
+            .update_many(
                 doc! { "trailer_id": trailer_id, "status": "in_transit", "van": { "$ne": null } },
                 doc! {
-                    "$set": { "status": "at_depot", "waiting_since": now, "updated_at": now },
+                    "$set": { "status": "at_depot", "at_hub": true, "updated_at": now },
                     "$push": { "history": scan(ParcelStatus::AtDepot, &arrived)? },
                 },
             )
@@ -284,7 +311,7 @@ impl Hub {
                 .update_many(
                     filter,
                     doc! {
-                        "$set": { "status": "exception", "note": note, "updated_at": now },
+                        "$set": { "status": "exception", "at_hub": true, "note": note, "updated_at": now },
                         "$push": { "history": scan(ParcelStatus::Exception, format!("{arrived}: {note}"))? },
                     },
                 )
@@ -311,11 +338,32 @@ impl Hub {
         Ok(linehaul)
     }
 
-    /// Plan today's routes for every van that's free, from the parcels waiting at the hub.
-    pub async fn plan(&self) -> Result<PlanResult, HubError> {
-        let result = transaction!(self.outbox, |uow| self.plan_in(&mut uow).await);
+    /// The day a plan made now is for: tomorrow, unless it's before today's first drop (when
+    /// today's routes can still be planned, or re-planned before they leave).
+    pub fn default_plan_date(&self) -> NaiveDate {
+        let now = Utc::now();
+        let today = local_date(now);
+        if local_time(now) < self.config.schedule.first_drop_time() {
+            today
+        } else {
+            today + Minutes::days(1)
+        }
+    }
+
+    /// Plan a day's routes from the parcels at the hub and on their way to it. Routes for that
+    /// day that haven't left yet are planned again with everything else; a van whose route
+    /// has left is busy.
+    pub async fn plan(&self, date: NaiveDate) -> Result<PlanResult, HubError> {
+        let today = local_date(Utc::now());
+        if date < today || date > today + Minutes::days(7) {
+            return Err(HubError::Invalid(format!(
+                "routes can be planned from today to a week ahead, not {date}"
+            )));
+        }
+        let result = transaction!(self.outbox, |uow| self.plan_in(&mut uow, date).await);
         if let Ok(plan) = &result {
             tracing::info!(
+                delivery_date = plan.delivery_date,
                 routes = plan.routes.len(),
                 stops = plan.routes.iter().map(|r| r.stops.len()).sum::<usize>(),
                 held = plan.held.len(),
@@ -325,21 +373,90 @@ impl Hub {
         result
     }
 
-    async fn plan_in(&self, uow: &mut UnitOfWork) -> Result<PlanResult, HubError> {
-        let busy: HashSet<String> = self
+    /// Plan at the schedule's time each evening, for the next day. If the service was down
+    /// then, it plans when it's back, as long as that's before the first drop. Safe to run in
+    /// several replicas: whichever plans a day first records it, and the rest see that.
+    pub async fn run_schedule(&self, shutdown: &tokio_util::sync::CancellationToken) {
+        let schedule = &self.config.schedule;
+        loop {
+            let now = Utc::now();
+            let (today, time) = (local_date(now), local_time(now));
+            let due = if time >= schedule.plan_time() {
+                Some(today + Minutes::days(1))
+            } else if time < schedule.first_drop_time() {
+                Some(today)
+            } else {
+                None
+            };
+            if let Some(date) = due {
+                match self.plans.find_one(doc! { "_id": date.to_string() }).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        if let Err(e) = self.plan(date).await {
+                            tracing::warn!(delivery_date = %date, "Scheduled plan failed: {e}");
+                        }
+                    }
+                    Err(e) => tracing::warn!("Couldn't check the plans: {e}"),
+                }
+            }
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+            }
+        }
+    }
+
+    async fn plan_in(&self, uow: &mut UnitOfWork, date: NaiveDate) -> Result<PlanResult, HubError> {
+        let day = date.to_string();
+        let existing: Vec<Route> = self
             .routes
-            .find(doc! { "active": true })
+            .find(doc! { "delivery_date": &day })
             .session(uow.session())
             .await?
             .stream(uow.session())
-            .try_collect::<Vec<_>>()
-            .await?
-            .into_iter()
-            .map(|r| r.van)
+            .try_collect()
+            .await?;
+        let busy: HashSet<String> = existing
+            .iter()
+            .filter(|r| r.status != RouteStatus::Planned)
+            .map(|r| r.van.clone())
             .collect();
+        let replanned: Vec<&String> = existing
+            .iter()
+            .filter(|r| r.status == RouteStatus::Planned)
+            .map(|r| &r.route_id)
+            .collect();
+        if !replanned.is_empty() {
+            let unbook = |status: &str| {
+                doc! { "$set": {
+                    "status": status,
+                    "route_id": null,
+                    "stop": null,
+                    "delivery_date": null,
+                    "window_start": null,
+                    "window_end": null,
+                } }
+            };
+            for (filter, status) in [
+                (doc! { "at_hub": true }, "at_depot"),
+                (doc! {}, "in_transit"),
+            ] {
+                let mut filter = filter;
+                filter.insert("route_id", doc! { "$in": &replanned });
+                filter.insert("status", "planned");
+                self.parcels
+                    .update_many(filter, unbook(status))
+                    .session(uow.session())
+                    .await?;
+            }
+            self.routes
+                .delete_many(doc! { "_id": { "$in": &replanned } })
+                .session(uow.session())
+                .await?;
+        }
         let waiting: Vec<Parcel> = self
             .parcels
-            .find(doc! { "status": "at_depot" })
+            .find(doc! { "status": { "$in": ["at_depot", "in_transit"] }, "van": { "$ne": null } })
             .session(uow.session())
             .await?
             .stream(uow.session())
@@ -365,40 +482,64 @@ impl Hub {
             .collect();
         let plan = planner::plan(&self.config, input, &busy);
 
+        let schedule = &self.config.schedule;
+        let first_drop = schedule.first_drop_time();
+        let minutes_of = |t: NaiveTime| f64::from(t.num_seconds_from_midnight()) / 60.0;
+        let clock = |mins: f64| {
+            let mins = mins.clamp(0.0, 24.0 * 60.0 - 1.0) as u32;
+            NaiveTime::from_hms_opt(mins / 60, mins % 60, 0).unwrap_or_default()
+        };
+        let bson = |t: chrono::DateTime<Utc>| DateTime::from_millis(t.timestamp_millis());
         let now = DateTime::now();
         let mut routes = Vec::with_capacity(plan.routes.len());
         for planned in plan.routes {
+            let first_leg = planned.stops.first().map_or(0.0, |s| s.drive_mins);
+            let depart = at_local(date, first_drop) - Minutes::seconds((first_leg * 60.0) as i64);
+            let mut elapsed = 0.0;
+            let mut stops = Vec::with_capacity(planned.stops.len());
+            for (s, seq) in planned.stops.into_iter().zip(1..) {
+                elapsed += s.drive_mins;
+                let eta = depart + Minutes::seconds((elapsed * 60.0) as i64);
+                elapsed += s.service_mins;
+                let (from, to) = planner::window(
+                    minutes_of(first_drop),
+                    minutes_of(local_time(eta)),
+                    schedule.window_hours * 60.0,
+                    schedule.window_step_hours * 60.0,
+                );
+                stops.push(Stop {
+                    seq,
+                    address: s.address,
+                    area: Some(s.area),
+                    lat: s.point.lat,
+                    lon: s.point.lon,
+                    orders: s.orders,
+                    packages: s.packages,
+                    tracking_numbers: s.tracking_numbers,
+                    services: s.services,
+                    leg_km: s.leg_km,
+                    drive_mins: s.drive_mins,
+                    service_mins: s.service_mins,
+                    eta: Some(bson(eta)),
+                    window_start: Some(bson(at_local(date, clock(from)))),
+                    window_end: Some(bson(at_local(date, clock(to)))),
+                    status: StopStatus::Pending,
+                    completed_at: None,
+                    installed: false,
+                    recycled: false,
+                    reason: None,
+                });
+            }
             let route = Route {
                 route_id: route_id(),
                 van: planned.van,
                 area: planned.area,
+                delivery_date: day.clone(),
+                depart_at: Some(bson(depart)),
                 status: RouteStatus::Planned,
                 active: true,
                 crew: None,
-                stops: planned
-                    .stops
-                    .into_iter()
-                    .zip(1..)
-                    .map(|(s, seq)| Stop {
-                        seq,
-                        address: s.address,
-                        area: Some(s.area),
-                        lat: s.point.lat,
-                        lon: s.point.lon,
-                        orders: s.orders,
-                        packages: s.packages,
-                        tracking_numbers: s.tracking_numbers,
-                        services: s.services,
-                        leg_km: s.leg_km,
-                        drive_mins: s.drive_mins,
-                        service_mins: s.service_mins,
-                        status: StopStatus::Pending,
-                        completed_at: None,
-                        installed: false,
-                        recycled: false,
-                        reason: None,
-                    })
-                    .collect(),
+                stops,
                 distance_km: planned.distance_km,
                 return_km: planned.return_km,
                 planned_mins: planned.planned_mins,
@@ -415,28 +556,46 @@ impl Hub {
                 .await
             {
                 return Err(if is_duplicate_key(&e) {
-                    HubError::Conflict(format!("{} already has a route", route.van))
+                    HubError::Conflict(format!("{} already has a route for {day}", route.van))
                 } else {
                     e.into()
                 });
             }
             let total = route.stops.len();
+            let hhmm = |t: Option<DateTime>| {
+                t.and_then(|t| chrono::DateTime::from_timestamp_millis(t.timestamp_millis()))
+                    .map(|t| local_time(t).format("%H:%M").to_string())
+                    .unwrap_or_default()
+            };
             for stop in &route.stops {
                 let claimed = self
                     .parcels
                     .update_many(
-                        doc! { "_id": { "$in": &stop.packages }, "status": "at_depot" },
+                        doc! {
+                            "_id": { "$in": &stop.packages },
+                            "status": { "$in": ["at_depot", "in_transit"] },
+                        },
                         doc! {
                             "$set": {
                                 "status": "planned",
                                 "route_id": &route.route_id,
                                 "stop": i64::from(stop.seq),
+                                "delivery_date": &day,
+                                "window_start": stop.window_start,
+                                "window_end": stop.window_end,
                                 "note": null,
                                 "updated_at": now,
                             },
                             "$push": { "history": scan(
                                 ParcelStatus::Planned,
-                                format!("On {}'s route: stop {} of {total}", route.van, stop.seq),
+                                format!(
+                                    "Delivery booked for {} between {} and {} ({}, stop {} of {total})",
+                                    day_label(date),
+                                    hhmm(stop.window_start),
+                                    hhmm(stop.window_end),
+                                    route.van,
+                                    stop.seq,
+                                ),
                             )? },
                         },
                     )
@@ -458,20 +617,35 @@ impl Hub {
         }
         for (reason, ids) in by_reason {
             let note = match reason {
-                HoldReason::VanBusy => "held: the area's van already has a route",
-                HoldReason::VanFull => "held: the van was full, next run",
+                HoldReason::VanBusy => "held: the area's van has already left that day",
+                HoldReason::VanFull => "held: the van was full, next day's run",
                 HoldReason::TooBig => "held: too big or heavy for a van",
                 HoldReason::UnknownArea => "held: postcode outside the delivery areas",
             };
             self.parcels
                 .update_many(
-                    doc! { "_id": { "$in": ids }, "status": "at_depot" },
+                    doc! { "_id": { "$in": ids }, "status": { "$in": ["at_depot", "in_transit"] } },
                     doc! { "$set": { "note": note } },
                 )
                 .session(uow.session())
                 .await?;
         }
+        let stops: usize = routes.iter().map(|r| r.stops.len()).sum();
+        self.plans
+            .update_one(
+                doc! { "_id": &day },
+                doc! { "$set": {
+                    "planned_at": now,
+                    "routes": routes.len() as i64,
+                    "stops": stops as i64,
+                    "held": plan.held.len() as i64,
+                } },
+            )
+            .upsert(true)
+            .session(uow.session())
+            .await?;
         Ok(PlanResult {
+            delivery_date: day,
             routes,
             held: plan.held,
         })
@@ -494,6 +668,34 @@ impl Hub {
         route_id: &str,
         crew: &str,
     ) -> Result<Route, HubError> {
+        let today = local_date(Utc::now()).to_string();
+        if let Some(route) = self
+            .routes
+            .find_one(doc! { "_id": route_id, "status": "planned" })
+            .session(uow.session())
+            .await?
+        {
+            if !route.delivery_date.is_empty() && route.delivery_date > today {
+                return Err(HubError::Conflict(format!(
+                    "route {route_id} is for {}",
+                    route.delivery_date
+                )));
+            }
+            let missing = self
+                .parcels
+                .count_documents(doc! {
+                    "route_id": route_id,
+                    "status": "planned",
+                    "at_hub": { "$ne": true },
+                })
+                .session(uow.session())
+                .await?;
+            if missing > 0 {
+                return Err(HubError::Conflict(format!(
+                    "{missing} parcel(s) for route {route_id} haven't reached the hub yet"
+                )));
+            }
+        }
         let now = DateTime::now();
         let Some(route) = self
             .routes
@@ -683,6 +885,9 @@ impl Hub {
                         "status": status.as_str(),
                         "route_id": null,
                         "stop": null,
+                        "delivery_date": null,
+                        "window_start": null,
+                        "window_end": null,
                         "note": &note,
                         "updated_at": now,
                     },

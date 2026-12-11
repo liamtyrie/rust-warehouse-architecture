@@ -9,8 +9,15 @@ Dashboard:
   kubectl -n {{ .Release.Namespace }} get pods
   kubectl -n {{ .Release.Namespace }} logs deploy/stow-service -f
 
-Run the building (trucks, staff and customers in scaled real time):
+{{- if .Values.warehouseSim.enabled }}
+
+The building is running (staff, trucks, customers and vans, at {{ .Values.warehouseSim.speed }}x):
+  kubectl -n {{ .Release.Namespace }} logs deploy/warehouse-sim -f
+{{- else }}
+
+Run the building (staff, trucks, customers and vans, on the real clock):
   helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reuse-values --set warehouseSim.enabled=true
+{{- end }}
 
 Operations (topics, dead-letter queues):
   kubectl -n {{ .Release.Namespace }} exec deploy/stow-service -- warehouse-ops dlq list

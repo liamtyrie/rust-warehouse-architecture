@@ -84,8 +84,10 @@ services:
     replicas: 1
     healthPort: 8100
     env:
-      TRAILER_CAPACITY: "150"        # packages per trailer; a full trailer leaves at once
-      TRAILER_DEPARTURE_SECS: "300"  # the longest a trailer waits at its door
+      TRAILER_CAPACITY: "150"        # packages per Amazon trailer; a full trailer leaves at once
+      TRAILER_DEPARTURE_SECS: "300"  # the longest an Amazon trailer waits at its door
+      TWO_PERSON_CAPACITY: "150"     # large items per trailer to the partner's hub (more go on another)
+      TWO_PERSON_DEPARTS: "20:00"    # the nightly trunk to the partner's hub (UK time)
   # The two-person partner's hub: van routes for large items (areas in config/delivery.toml).
   delivery-service:
     replicas: 1
@@ -115,13 +117,14 @@ resources:
 terminationGracePeriodSeconds: 30
 
 # The building simulation (warehouse-sim): trucks, unloaders, receivers, stowers, customers,
-# pickers, counters and packers working in scaled real time, following the shifts, order curve
-# and task durations in config/warehouse-sim.toml (baked into the image). Enable to bring the
-# building to life; each `helm upgrade` with it enabled starts a fresh run.
+# pickers, counters, packers, Problem Solve and the partner's van crews, following the shifts,
+# breaks, order curve and task durations in config/warehouse-sim.toml (baked into the image).
+# Runs all the time, on the real UK clock, as a one-replica Deployment.
 warehouseSim:
-  enabled: false
-  speed: 10      # simulated seconds per real second (1 = real time, 60 = a day in 24 minutes)
-  hours: 24      # simulated hours to run before the Job finishes (0 = until deleted)
+  enabled: true
+  speed: 1       # simulated seconds per real second (1 = real time, 60 = a day in 24 minutes)
+  start: now     # "now" (real time at speed 1), or a time of day "HH:MM" to start from
+  hours: 0       # simulated hours to run before stopping (0 = until removed)
 
 podSecurityContext:
   runAsNonRoot: true

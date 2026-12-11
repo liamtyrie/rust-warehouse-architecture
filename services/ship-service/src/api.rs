@@ -267,6 +267,8 @@ struct Summary {
     trailer_capacity: u32,
     two_person_capacity: u32,
     departure_interval_secs: u64,
+    /// Local times the trunk to the partner's hub leaves, "HH:MM".
+    two_person_departs: Vec<String>,
     /// Large items that left in the last hour with installation, or old-appliance collection,
     /// booked.
     installations_shipped_last_hour: u64,
@@ -306,5 +308,11 @@ async fn summary(State(dock): State<Dock>) -> ApiResult<Summary> {
             .count_documents(doc! { "departed_at": { "$gte": hour }, "services": "recycling" })
             .await?,
         departure_interval_secs: dock.settings.departure_after.as_secs(),
+        two_person_departs: dock
+            .settings
+            .two_person_departs
+            .iter()
+            .map(|t| t.format("%H:%M").to_string())
+            .collect(),
     }))
 }

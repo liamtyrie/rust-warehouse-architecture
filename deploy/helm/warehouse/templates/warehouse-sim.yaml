@@ -1,0 +1,31 @@
+{{- if .Values.warehouseSim.enabled }}
+# The building simulation, running all the time: staff on their shifts, trucks and customers,
+# in real time by default. One replica, replaced (not overlapped) on upgrade; a restarted pod
+# carries on where the building is (routes out stay out, tasks are picked up again).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: warehouse-sim
+  labels:
+    {{- include "warehouse.labels" . | nindent 4 }}
+    app.kubernetes.io/name: warehouse-sim
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: warehouse-sim
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: warehouse-sim
+    spec:
+      {{- $s := .Values.warehouseSim }}
+      {{- $env := list (dict "name" "SIM_SPEED" "value" (toString $s.speed)) (dict "name" "SIM_START" "value" (toString $s.start)) (dict "name" "SIM_HOURS" "value" (toString $s.hours)) }}
+      {{- range $api, $service := dict "INBOUND_API" "inbound-relay" "STOW_API" "stow-service" "ORDER_API" "order-service" "PICK_API" "pick-service" "PACK_API" "pack-service" "ICQA_API" "icqa-service" "INVENTORY_API" "inventory-service" "DELIVERY_API" "delivery-service" "PROBLEM_SOLVE_API" "problem-solve-service" }}
+      {{- $port := (index $.Values.services $service).healthPort }}
+      {{- $env = append $env (dict "name" $api "value" (printf "http://%s:%v" $service $port)) }}
+      {{- end }}
+      {{- include "warehouse.jobPod" (dict "ctx" . "name" "warehouse-sim" "command" (list "warehouse-sim") "extraEnv" $env "restartPolicy" "Always") | nindent 6 }}
+{{- end }}

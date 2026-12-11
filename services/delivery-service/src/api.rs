@@ -120,6 +120,10 @@ struct ParcelRow {
     route_id: Option<String>,
     stop: Option<u32>,
     waiting_since: Option<String>,
+    at_hub: bool,
+    delivery_date: Option<String>,
+    window_start: Option<String>,
+    window_end: Option<String>,
     delivered_at: Option<String>,
     installed: bool,
     recycled: bool,
@@ -148,6 +152,10 @@ impl From<Parcel> for ParcelRow {
             route_id: p.route_id,
             stop: p.stop,
             waiting_since: p.waiting_since.map(iso),
+            at_hub: p.at_hub,
+            delivery_date: p.delivery_date,
+            window_start: p.window_start.map(iso),
+            window_end: p.window_end.map(iso),
             delivered_at: p.delivered_at.map(iso),
             installed: p.installed,
             recycled: p.recycled,
@@ -171,6 +179,9 @@ struct StopRow {
     leg_km: f64,
     drive_mins: f64,
     service_mins: f64,
+    eta: Option<String>,
+    window_start: Option<String>,
+    window_end: Option<String>,
     status: StopStatus,
     completed_at: Option<String>,
     installed: bool,
@@ -183,6 +194,9 @@ struct RouteRow {
     route_id: String,
     van: String,
     area: String,
+    /// "YYYY-MM-DD"; empty on routes from before routes had a day.
+    delivery_date: String,
+    depart_at: Option<String>,
     status: RouteStatus,
     crew: Option<String>,
     stops_total: usize,
@@ -224,6 +238,8 @@ impl From<Route> for RouteRow {
             route_id: r.route_id,
             van: r.van,
             area: r.area,
+            delivery_date: r.delivery_date,
+            depart_at: r.depart_at.map(iso),
             status: r.status,
             crew: r.crew,
             distance_km: r.distance_km,
@@ -250,6 +266,9 @@ impl From<Route> for RouteRow {
                     leg_km: s.leg_km,
                     drive_mins: s.drive_mins,
                     service_mins: s.service_mins,
+                    eta: s.eta.map(iso),
+                    window_start: s.window_start.map(iso),
+                    window_end: s.window_end.map(iso),
                     status: s.status,
                     completed_at: s.completed_at.map(iso),
                     installed: s.installed,
@@ -262,8 +281,23 @@ impl From<Route> for RouteRow {
 }
 
 #[derive(Serialize)]
+struct LastPlan {
+    delivery_date: String,
+    planned_at: Option<String>,
+    routes: i64,
+    stops: i64,
+    held: i64,
+}
+
+#[derive(Serialize)]
 struct Summary {
     depot: String,
+    /// Local "HH:MM": when the hub plans the next day's routes, and the first drop.
+    plan_at: String,
+    first_drop: String,
+    /// The next scheduled plan, and the most recent day planned.
+    next_plan_at: Option<String>,
+    last_plan: Option<LastPlan>,
     parcels: HashMap<&'static str, u64>,
     /// At the hub with a note saying why they didn't make a route.
     held: u64,
@@ -313,11 +347,32 @@ async fn summary(State(hub): State<Hub>) -> ApiResult<Summary> {
             .and_then(|v| v.as_i32().map(i64::from).or_else(|| v.as_i64()))
             .unwrap_or(0)
     };
+    let schedule = &hub.config.schedule;
+    let last_plan = hub
+        .plans
+        .find_one(doc! {})
+        .sort(doc! { "_id": -1 })
+        .await?
+        .map(|d| LastPlan {
+            delivery_date: d.get_str("_id").unwrap_or_default().to_string(),
+            planned_at: d.get_datetime("planned_at").ok().map(|t| iso(*t)),
+            routes: d.get_i64("routes").unwrap_or(0),
+            stops: d.get_i64("stops").unwrap_or(0),
+            held: d.get_i64("held").unwrap_or(0),
+        });
     Ok(Json(Summary {
         depot: hub.config.depot.name.clone(),
+        plan_at: schedule.plan_at.clone(),
+        first_drop: schedule.first_drop.clone(),
+        next_plan_at: common_runtime::site_time::next_at(chrono::Utc::now(), &[schedule.plan_time()])
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        last_plan,
         held: hub
             .parcels
-            .count_documents(doc! { "status": "at_depot", "note": { "$ne": null } })
+            .count_documents(doc! {
+                "status": { "$in": ["at_depot", "in_transit"] },
+                "note": { "$ne": null },
+            })
             .await?,
         parcels,
         linehaul_in_transit: hub
@@ -394,7 +449,7 @@ async fn parcels(
         filter.insert("van", van);
     }
     if params.held == Some(true) {
-        filter.insert("status", "at_depot");
+        filter.insert("status", doc! { "$in": ["at_depot", "in_transit"] });
         filter.insert("note", doc! { "$ne": null });
     }
     if let Some(q) = params.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
@@ -432,7 +487,8 @@ struct VanRow {
     districts: Vec<DistrictRow>,
     /// Parcels at the hub for this area, waiting for a route.
     waiting: u64,
-    /// The van's active route, or its last one.
+    /// The van's earliest route not yet complete (today's, or tomorrow's once today's is
+    /// done), or else its last one.
     route: Option<RouteRow>,
 }
 
@@ -474,11 +530,20 @@ async fn vans(State(hub): State<Hub>) -> ApiResult<Vans> {
         })
         .collect();
     for area in hub.config.areas.iter().chain(&adhoc) {
-        let route = hub
+        let route = match hub
             .routes
-            .find_one(doc! { "van": &area.van })
-            .sort(doc! { "active": -1, "planned_at": -1 })
-            .await?;
+            .find_one(doc! { "van": &area.van, "active": true })
+            .sort(doc! { "delivery_date": 1, "planned_at": 1 })
+            .await?
+        {
+            Some(route) => Some(route),
+            None => {
+                hub.routes
+                    .find_one(doc! { "van": &area.van })
+                    .sort(doc! { "planned_at": -1 })
+                    .await?
+            }
+        };
         rows.push(VanRow {
             van: area.van.clone(),
             area: area.name.clone(),
@@ -507,6 +572,8 @@ async fn vans(State(hub): State<Hub>) -> ApiResult<Vans> {
 struct RouteParams {
     status: Option<String>,
     van: Option<String>,
+    /// "YYYY-MM-DD".
+    date: Option<String>,
     limit: Option<i64>,
 }
 
@@ -520,6 +587,9 @@ async fn list_routes(
     }
     if let Some(van) = params.van.filter(|s| !s.is_empty()) {
         filter.insert("van", van);
+    }
+    if let Some(date) = params.date.filter(|s| !s.is_empty()) {
+        filter.insert("delivery_date", date);
     }
     let rows: Vec<Route> = hub
         .routes
@@ -546,11 +616,25 @@ struct HeldRow {
     reason: HoldReason,
 }
 
-/// Plan routes for every free van. 200 with the new routes (possibly none) and the parcels
-/// left at the hub.
-async fn plan(State(hub): State<Hub>) -> Response {
-    match hub.plan().await {
+#[derive(Deserialize)]
+struct PlanParams {
+    /// "YYYY-MM-DD"; tomorrow by default (today, before the first drop).
+    date: Option<String>,
+}
+
+/// Plan a day's routes (`?date=YYYY-MM-DD`). 200 with the routes (possibly none) and the
+/// parcels left off them.
+async fn plan(State(hub): State<Hub>, Query(params): Query<PlanParams>) -> Response {
+    let date = match params.date.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => match d.parse::<chrono::NaiveDate>() {
+            Ok(d) => d,
+            Err(_) => return error(StatusCode::UNPROCESSABLE_ENTITY, format!("{d} isn't YYYY-MM-DD")),
+        },
+        None => hub.default_plan_date(),
+    };
+    match hub.plan(date).await {
         Ok(result) => Json(json!({
+            "delivery_date": result.delivery_date,
             "routes": result.routes.into_iter().map(RouteRow::from).collect::<Vec<_>>(),
             "held": result.held.into_iter().map(|(package_id, reason)| HeldRow { package_id, reason }).collect::<Vec<_>>(),
         }))
@@ -624,6 +708,11 @@ struct Tracked {
     stops_ahead: Option<usize>,
     /// At the plan's pace, from where the crew is now.
     minutes_away: Option<f64>,
+    /// The day it's booked for, the window the customer was given, and the planned arrival.
+    delivery_date: Option<String>,
+    window_start: Option<String>,
+    window_end: Option<String>,
+    planned_eta: Option<String>,
     delivered_at: Option<String>,
     installed: bool,
     recycled: bool,
@@ -687,6 +776,16 @@ async fn tracking(State(hub): State<Hub>, Path(query): Path<String>) -> Response
                 .filter(|_| pending)
                 .and_then(|(r, seq)| r.minutes_until(seq))
                 .map(|m| m.round()),
+            planned_eta: route
+                .as_ref()
+                .zip(p.stop)
+                .filter(|_| pending)
+                .and_then(|(r, seq)| r.stops.iter().find(|s| s.seq == seq))
+                .and_then(|s| s.eta)
+                .map(iso),
+            delivery_date: p.delivery_date,
+            window_start: p.window_start.map(iso),
+            window_end: p.window_end.map(iso),
             stop: p.stop,
             package_id: p.package_id,
             tracking_number: p.tracking_number,

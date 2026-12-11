@@ -40,6 +40,9 @@ import {
   routeStatusTone,
   stopStatusLabel,
   stopStatusTone,
+  dayLabel,
+  hhmm,
+  windowLabel,
 } from '@/lib/delivery'
 import { dateTime, duration, fmt, time } from '@/lib/format'
 import { shortId } from '@/lib/orders'
@@ -97,8 +100,8 @@ function planRoutes() {
     onSuccess: (result) => {
       lastPlan.value = { at: Date.now(), result }
       const parcels = result.routes.reduce((n, r) => n + r.stops.reduce((m, s) => m + s.packages.length, 0), 0)
-      toast.success(`${fmt(result.routes.length)} route(s) planned`, {
-        description: `${fmt(parcels)} parcel(s) on routes, ${fmt(result.held.length)} held at the hub.`,
+      toast.success(`${fmt(result.routes.length)} route(s) planned for ${dayLabel(result.delivery_date).toLowerCase()}`, {
+        description: `${fmt(parcels)} parcel(s) on routes, ${fmt(result.held.length)} held. Customers have their windows.`,
       })
     },
     onError: (error) => failure('Couldn’t plan routes', error),
@@ -206,17 +209,33 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
 <template>
   <PageHeader
     title="Delivery"
-    :description="`${summary.data.value?.depot ?? 'The two-person partner’s hub'}. Two-person trailers arrive by linehaul; each morning the hub plans one route per van, oldest parcels first, and crews deliver, install and take old appliances away.`"
+    :description="`${summary.data.value?.depot ?? 'The two-person partner’s hub'}. The nightly trunk brings large items from the fulfilment centre; each evening the hub plans the next day’s routes, one per van, and texts each customer a window. Crews load in the morning, reach their first stop at ${summary.data.value?.first_drop ?? '10:00'}, deliver, install and take old appliances away, and come back when they’re done.`"
   >
     <div class="flex flex-wrap gap-2">
       <Button variant="outline" as-child>
         <RouterLink to="/delivery/track"><PackageSearch /> Track delivery</RouterLink>
       </Button>
       <Button :disabled="plan.isPending.value" @click="planRoutes">
-        <CalendarClock /> {{ plan.isPending.value ? 'Planning…' : 'Plan routes' }}
+        <CalendarClock /> {{ plan.isPending.value ? 'Planning…' : 'Plan routes now' }}
       </Button>
     </div>
   </PageHeader>
+
+  <!-- The hub's day -->
+  <div v-if="summary.data.value" class="text-muted-foreground flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+    <span class="flex items-center gap-1.5">
+      <CalendarClock class="size-4" /> Routes are planned automatically at
+      <span class="text-foreground font-mono">{{ summary.data.value.plan_at }}</span> for the next day
+    </span>
+    <span>First drop <span class="text-foreground font-mono">{{ summary.data.value.first_drop }}</span></span>
+    <span v-if="summary.data.value.last_plan">
+      Last plan: <span class="text-foreground">{{ dayLabel(summary.data.value.last_plan.delivery_date) }}</span>,
+      {{ fmt(summary.data.value.last_plan.routes) }} route(s), {{ fmt(summary.data.value.last_plan.stops) }} stop(s)<template
+        v-if="summary.data.value.last_plan.held"
+      >, {{ fmt(summary.data.value.last_plan.held) }} held</template>
+      <template v-if="summary.data.value.last_plan.planned_at"> · made {{ dateTime(summary.data.value.last_plan.planned_at) }}</template>
+    </span>
+  </div>
 
   <ErrorBanner v-if="summary.error.value" :error="summary.error.value" title="Delivery unavailable" />
 
@@ -266,7 +285,7 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
     <CardContent class="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 text-sm">
       <span class="flex items-center gap-1.5 font-medium">
         <CalendarClock class="size-4" /> Planned at {{ time(new Date(lastPlan.at).toISOString()) }}:
-        {{ fmt(lastPlan.result.routes.length) }} route(s)
+        {{ fmt(lastPlan.result.routes.length) }} route(s) for {{ dayLabel(lastPlan.result.delivery_date).toLowerCase() }}
       </span>
       <span v-if="lastPlan.result.routes.length" class="flex flex-wrap gap-1">
         <Badge
@@ -326,6 +345,11 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
               <Badge variant="secondary" :class="routeStatusTone[v.route.status]">
                 {{ isActive(v) ? routeStatusLabel[v.route.status] : 'Last route complete' }}
               </Badge>
+            </div>
+            <div class="text-xs">
+              <span class="font-medium">{{ dayLabel(v.route.delivery_date) }}</span>
+              <template v-if="v.route.status === 'planned' && v.route.depart_at"> · leaves the hub {{ hhmm(v.route.depart_at) }}</template>
+              <template v-else-if="v.route.started_at"> · left {{ hhmm(v.route.started_at) }}</template>
             </div>
             <div class="text-muted-foreground text-xs">
               {{ progress(v.route) }}<template v-if="v.route.crew"> · {{ v.route.crew }}</template>
@@ -387,7 +411,7 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
     <CardHeader>
       <CardTitle>Linehaul</CardTitle>
       <CardDescription>
-        Two-person trailers on their way from the fulfilment centre to the hub. Mark one arrived to unload its parcels at the hub.
+        The nightly trunk (and any trailer that filled early) on its way from the fulfilment centre to the hub. Its parcels can be planned before it arrives, but a van can’t leave until they’re unloaded. Mark one arrived to unload it.
       </CardDescription>
     </CardHeader>
     <CardContent class="grid gap-6 lg:grid-cols-2">
@@ -465,7 +489,7 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
     <Card class="gap-3">
       <CardHeader>
         <CardTitle>Held at the hub</CardTitle>
-        <CardDescription>At the hub but not on a route: the van was busy or full, or a failed attempt came back.</CardDescription>
+        <CardDescription>Not on a route: the van had already left or was full, or a failed attempt came back. They go on the next plan, first in line.</CardDescription>
       </CardHeader>
       <CardContent>
         <ErrorBanner v-if="held.error.value" :error="held.error.value" />
@@ -557,7 +581,7 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
       <Table v-else>
         <TableHeader>
           <TableRow>
-            <TableHead>Planned</TableHead>
+            <TableHead>Day</TableHead>
             <TableHead>Route</TableHead>
             <TableHead>Van</TableHead>
             <TableHead>Area</TableHead>
@@ -577,7 +601,7 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
             class="cursor-pointer"
             @click="selectedId = r.route_id"
           >
-            <TableCell class="text-muted-foreground text-xs" :title="dateTime(r.planned_at)">{{ time(r.planned_at) }}</TableCell>
+            <TableCell class="text-xs" :title="`Planned ${dateTime(r.planned_at)}`">{{ dayLabel(r.delivery_date) }}</TableCell>
             <TableCell class="font-mono text-xs">{{ r.route_id }}</TableCell>
             <TableCell class="font-mono text-xs">{{ r.van }}</TableCell>
             <TableCell class="text-xs">{{ r.area }}</TableCell>
@@ -636,7 +660,8 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
           <Badge v-if="detail" variant="secondary" :class="routeStatusTone[detail.status]">{{ routeStatusLabel[detail.status] }}</Badge>
         </SheetTitle>
         <SheetDescription v-if="detail">
-          <span class="font-mono">{{ detail.van }}</span> · {{ detail.area }} · {{ progress(detail) }} ·
+          <span class="font-mono">{{ detail.van }}</span> · {{ detail.area }} · {{ dayLabel(detail.delivery_date) }}
+          <template v-if="detail.depart_at"> (leaves {{ hhmm(detail.depart_at) }})</template> · {{ progress(detail) }} ·
           {{ km(detail.distance_km) }} ({{ km(detail.return_km) }} back to the hub) · {{ hoursMins(detail.planned_mins) }} planned
           <template v-if="detail.crew"> · {{ detail.crew }}</template>
           <template v-if="detail.started_at"> · out {{ time(detail.started_at) }}</template>
@@ -703,6 +728,9 @@ const isActive = (v: Van) => v.route && v.route.status !== 'complete'
                     <Badge v-for="svc in s.services" :key="svc" variant="secondary" :class="serviceTone[svc]">{{ serviceLabel[svc] }}</Badge>
                   </div>
                   <div class="text-muted-foreground font-mono text-xs tabular-nums">
+                    <template v-if="s.window_start">
+                      <span class="text-foreground">Window {{ windowLabel(s.window_start, s.window_end) }}</span> · due {{ hhmm(s.eta) }} ·
+                    </template>
                     {{ km(s.leg_km) }} · {{ hoursMins(s.drive_mins) }} drive · {{ hoursMins(s.service_mins) }} at the door
                   </div>
                   <div v-if="s.status === 'delivered' && servicesDone(s)" class="text-xs text-emerald-700 dark:text-emerald-400">

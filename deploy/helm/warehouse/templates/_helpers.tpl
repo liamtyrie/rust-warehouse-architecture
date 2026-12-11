@@ -57,7 +57,7 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{/* Pod spec for a one-off command (setup, import, the building simulation). Args: (dict "ctx" $ "command" list) */}}
 {{- define "warehouse.jobPod" -}}
 {{- $ := .ctx -}}
-restartPolicy: Never
+restartPolicy: {{ .restartPolicy | default "Never" }}
 securityContext:
   {{- toYaml $.Values.podSecurityContext | nindent 2 }}
 containers:

@@ -1,21 +1,26 @@
-# The building simulation (`warehouse-sim`): one day-and-night cycle of a fulfilment centre.
+# The building simulation (`warehouse-sim`): a fulfilment centre running 24 hours a day.
 #
-# Trucks arrive through the day; unloaders pull their cases onto the dock; receivers open the
-# cases and scan the units into totes; stowers put them away into the bins stow suggests.
-# Customers order around the clock (busiest in the evening); pickers walk pick lists, packers
-# box the orders, and the trailers leave from the outbound doors (ship-service runs those).
+# Trucks arrive through the day and night; unloaders pull their cases onto the dock; receivers
+# open the cases and scan the units into totes; stowers put them away into the bins stow
+# suggests. Customers order around the clock (busiest in the evening); pickers walk pick lists,
+# packers box the orders, and the trailers leave from the outbound doors (ship-service runs
+# those). Problem Solve deals with what wouldn't fit or arrived damaged.
 #
-# Every duration below is in *simulated* seconds, and each task varies by ±30%. The clock's
-# `speed` sets how fast simulated time runs: 1 is real time, 10 (the default) runs a day in
-# 2.4 hours, 60 runs a day in 24 minutes.
+# Every duration below is in *simulated* seconds, and each task varies by ±30%.
 #
-# Environment overrides: SIM_SPEED, SIM_HOURS, CATALOG_CSV, DELIVERY_CONFIG, and the API base URLs
-# INBOUND_API, STOW_API, ORDER_API, PICK_API, PACK_API, ICQA_API, INVENTORY_API, DELIVERY_API.
+# Environment overrides: SIM_SPEED, SIM_START, SIM_HOURS, CATALOG_CSV, DELIVERY_CONFIG, and the
+# API base URLs INBOUND_API, STOW_API, ORDER_API, PICK_API, PACK_API, ICQA_API, INVENTORY_API,
+# DELIVERY_API, PROBLEM_SOLVE_API.
 
+# Real time by default: the simulation follows the actual UK clock, so it agrees with the
+# times the services stamp, and the nightly trunk, the hub's plan and the vans all happen when
+# they would. For a quick look, a higher speed runs faster from a start time ("06:00"): a day
+# in 2.4 hours at 10, 24 minutes at 60. The building flows the same, but the services' own
+# schedules (the 20:00 trunk, the 20:30 route plan) still follow the real clock.
 [clock]
-speed = 10.0
-# Time of day the simulation starts at.
-start = "06:00"
+speed = 1.0
+# "now", or a time of day "HH:MM".
+start = "now"
 # Stop after this many simulated hours. Leave out to run until stopped.
 # hours = 24
 
@@ -59,24 +64,37 @@ large_items_per_day = 150
 installation_rate = 0.6
 recycling_rate = 0.5
 
-# Who's working when. Workers finish the task in hand when their shift ends.
+# Who's working when: three eight-hour shifts, so the building is never empty. Workers finish
+# the task in hand when their shift ends or their break starts.
 [[shifts]]
 name = "Days"
 start = "06:00"
 end = "14:00"
-staff = { unloaders = 2, receivers = 2, stowers = 3, pickers = 8, counters = 1, packers = 3 }
+staff = { unloaders = 2, receivers = 2, stowers = 3, pickers = 8, counters = 1, packers = 3, problem_solvers = 1 }
 
 [[shifts]]
 name = "Lates"
 start = "14:00"
 end = "22:00"
-staff = { unloaders = 2, receivers = 2, stowers = 3, pickers = 9, counters = 1, packers = 4 }
+staff = { unloaders = 2, receivers = 2, stowers = 3, pickers = 9, counters = 1, packers = 4, problem_solvers = 1 }
 
 [[shifts]]
 name = "Nights"
 start = "22:00"
 end = "06:00"
-staff = { unloaders = 0, receivers = 1, stowers = 2, pickers = 3, counters = 1, packers = 1 }
+staff = { unloaders = 1, receivers = 1, stowers = 2, pickers = 3, counters = 1, packers = 1, problem_solvers = 1 }
+
+# Breaks, from the start of each shift: 15 minutes after two hours, half an hour after four,
+# and 15 minutes after six. Staff go in three groups, 20 minutes apart, so no station empties
+# (a role with one person on the shift does go quiet while they're on their break).
+[breaks]
+times = [
+  { after_hours = 2.0, mins = 15 },
+  { after_hours = 4.0, mins = 30 },
+  { after_hours = 6.0, mins = 15 },
+]
+groups = 3
+stagger_mins = 20
 
 [work]
 unload_case = 15
@@ -90,18 +108,22 @@ orders_per_pick_list = 8
 pack_order = 40
 pack_unit = 6
 count_bin = 120
+problem_case = 300
 damage_rate = 0.005
 short_pick_rate = 0.02
 
 # Large items go to the two-person partner's hub (see config/delivery.toml). Customers get
-# addresses in its areas; a linehaul driver takes each partner trailer to the hub; the hub
-# plans the vans' routes each morning; and each van's crew drives its route stop by stop.
+# addresses in its areas. The trunk leaves at 20:00 (ship-service) and a linehaul driver takes
+# it to the hub; the hub plans the next day's routes at 20:30 by itself. In the morning each
+# van's crew clocks in, loads, and leaves to reach stop 1 at 10:00; they drive their one route
+# stop by stop and come back when it's done.
 # Environment overrides: DELIVERY_CONFIG, DELIVERY_API. Leave this section out to skip it.
 [delivery]
 config = "config/delivery.toml"
 linehaul_hours = 2.5
-plan_at = ["06:30"]
-crew_start = "07:00"
-crew_end = "17:00"
-load_van_mins = 30
+crew_start = "08:30"
+# The latest a crew will set off (if the route's parcels still aren't at the hub, it stays in).
+crew_end = "13:00"
+# Two people loading appliances and furniture into a Luton.
+load_van_mins = 60
 failed_rate = 0.05

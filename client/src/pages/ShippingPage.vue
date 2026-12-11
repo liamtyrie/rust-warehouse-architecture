@@ -122,7 +122,11 @@ const detail = computed(() =>
       label="Departures"
       :loading="summary.isPending.value"
       :value="fmt(summary.data.value?.departures_last_hour)"
-      :hint="summary.data.value ? `Last hour · every ${duration(summary.data.value.departure_interval_secs)} at most` : 'Last hour'"
+      :hint="
+        summary.data.value
+          ? `Last hour · Amazon every ${duration(summary.data.value.departure_interval_secs)} at most · partner trunk ${summary.data.value.two_person_departs.join(', ') || 'when full'}`
+          : 'Last hour'
+      "
     />
     <StatTile
       label="Installs shipped"

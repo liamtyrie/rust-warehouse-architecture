@@ -28,14 +28,17 @@ use crate::model::{
     Trailer, TrailerStatus,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Settings {
     /// Packages per Amazon Logistics trailer; a full trailer leaves at once.
     pub capacity: u32,
     /// Large items per trailer to the two-person partner's hub.
     pub two_person_capacity: u32,
-    /// How long a trailer waits at the door before it leaves anyway.
+    /// How long an Amazon Logistics trailer waits at the door before it leaves anyway.
     pub departure_after: Duration,
+    /// Local times of day the trunk to the partner's hub leaves (sorted). A partner trailer
+    /// waits for the next one unless it fills first.
+    pub two_person_departs: Vec<chrono::NaiveTime>,
 }
 
 #[derive(Clone)]
@@ -54,6 +57,16 @@ impl Settings {
             Carrier::Amazon => self.capacity,
             Carrier::TwoPerson => self.two_person_capacity,
         }
+    }
+
+    /// When a trailer opened now for this carrier is due to leave.
+    pub fn departs_at(&self, carrier: Carrier, now: chrono::DateTime<Utc>) -> DateTime {
+        let at = match carrier {
+            Carrier::TwoPerson => common_runtime::site_time::next_at(now, &self.two_person_departs),
+            Carrier::Amazon => None,
+        }
+        .unwrap_or_else(|| now + self.departure_after);
+        DateTime::from_millis(at.timestamp_millis())
     }
 }
 
@@ -153,9 +166,7 @@ impl Dock {
                     capacity: self.settings.capacity_for(package.carrier),
                     weight_g: weight,
                     opened_at: now,
-                    departs_at: DateTime::from_millis(
-                        now.timestamp_millis() + self.settings.departure_after.as_millis() as i64,
-                    ),
+                    departs_at: self.settings.departs_at(package.carrier, Utc::now()),
                     departed_at: None,
                     departure_reason: None,
                 };

@@ -2,17 +2,20 @@
 //!
 //! - Consumes `TrailerDeparted`. A two-person trailer's manifest books its parcels in as on
 //!   their way to the hub (Amazon Logistics trailers are ignored).
+//! - Each evening at the schedule's `plan_at` (20:30), plans the next day's routes: the parcels
+//!   on the night's trunk and at the hub go into one van per area, oldest first while they fit,
+//!   each van's route is put in order (stop 1, 2, 3...), and each customer gets a window.
+//!   `POST /api/routes/plan[?date=]` plans (or re-plans routes not yet out) on demand.
 //! - `POST /api/linehaul/{id}/arrive`: the trailer reaches the hub. Parcels whose postcode is
-//!   in one of the areas wait for a route; the rest go to exceptions.
-//! - `POST /api/routes/plan`: sort the waiting parcels into one van per area, oldest first
-//!   while they fit, and plan each van's route (stop 1, 2, 3...).
+//!   in one of the areas wait for (or are already on) a route; the rest go to exceptions.
 //! - `POST /api/routes/{id}/start`, `POST /api/routes/{id}/stops/{seq}/complete`: the crew
-//!   sets off, then reports each stop delivered (installed, old one recycled) or failed.
+//!   sets off once every parcel for the route is at the hub, then reports each stop delivered
+//!   (installed, old one recycled) or failed. A van does one route a day.
 //! - `GET /api/tracking/{tracking number or order id}`: where a customer is in the queue.
 //!
 //! Subcommands: `setup` (indexes, topics; run once as a Job) and `run` (the default).
 //! Environment: `HEALTH_PORT` (default 8101), `DELIVERY_CONFIG` (default
-//! `config/delivery.toml`), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
+//! `config/delivery.toml`), `SITE_TIMEZONE` (default Europe/London), `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`.
 
 mod api;
 mod config;
@@ -118,18 +121,28 @@ async fn setup() -> Result<(), BoxError> {
                 .build(),
         ])
         .await?;
-    db.collection::<Route>("routes")
+    // Routes used to be limited to one active per van; now it's one a day.
+    let routes = db.collection::<Route>("routes");
+    // (Listing fails on a fresh database, where the collection doesn't exist yet.)
+    let existing = routes.list_index_names().await.unwrap_or_default();
+    if existing.iter().any(|n| n == "one_active_route_per_van") {
+        routes.drop_index("one_active_route_per_van").await?;
+    }
+    routes
         .create_indexes([
-            // One route on the go per van.
+            // A van goes out once a day.
             IndexModel::builder()
-                .keys(doc! { "van": 1 })
+                .keys(doc! { "van": 1, "delivery_date": 1 })
                 .options(
                     IndexOptions::builder()
-                        .name("one_active_route_per_van".to_string())
+                        .name("one_route_per_van_per_day".to_string())
                         .unique(true)
-                        .partial_filter_expression(doc! { "active": true })
+                        .partial_filter_expression(doc! { "delivery_date": { "$type": "string" } })
                         .build(),
                 )
+                .build(),
+            IndexModel::builder()
+                .keys(doc! { "van": 1, "active": 1, "delivery_date": 1 })
                 .build(),
             IndexModel::builder()
                 .keys(doc! { "van": 1, "planned_at": -1 })
@@ -161,9 +174,12 @@ async fn run() -> Result<(), BoxError> {
         usable_m3 = config.vans.usable_m3(),
         max_weight_kg = config.vans.max_weight_kg,
         max_stops = config.vans.max_stops,
+        plan_at = config.schedule.plan_at,
+        first_drop = config.schedule.first_drop,
         "Delivery service started"
     );
     let hub = Hub::new(outbox, config);
+    let schedule = hub.clone();
 
     let producer = EventProducer::new(&kafka)?;
     let consumer = EventConsumer::new(
@@ -197,6 +213,13 @@ async fn run() -> Result<(), BoxError> {
                 health.serve_with(api::routes(hub), port_from_env(HEALTH_PORT), shutdown.clone()),
             ),
             Component::new("trailer-departed consumer", consumer.start(&shutdown)),
+            Component::new("route plan schedule", {
+                let shutdown = shutdown.clone();
+                async move {
+                    schedule.run_schedule(&shutdown).await;
+                    Ok::<_, BoxError>(())
+                }
+            }),
         ],
     )
     .await

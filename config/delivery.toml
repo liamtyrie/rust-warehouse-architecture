@@ -1,9 +1,9 @@
 # Large-item delivery: the two-person partner's hub, its vans, and the areas they cover.
 #
 # Trailers of large items (fridge freezers, washing machines...) leave the building for the
-# partner's hub. The hub sorts the day's parcels into one van per area by postcode district,
-# as many as fit, and Amazon plans each van's route: the order of the stops, so customers
-# can see where they are in the queue.
+# partner's hub on the nightly trunk. The hub sorts the next day's parcels into one van per area
+# by postcode district, as many as fit, and plans each van's route: the order of the stops, so
+# customers get a window and can see where they are in the queue.
 #
 # Read by delivery-service (`DELIVERY_CONFIG`) and by warehouse-sim, which gives customers
 # addresses in these districts (`weight` is each district's share of customers).
@@ -25,7 +25,7 @@ fill = 0.8
 # Payload.
 max_weight_kg = 1200
 max_stops = 30
-# The crew's day: driving there and back plus the time at every door.
+# The crew's day out: from leaving the hub, driving there and back plus the time at every door.
 max_route_hours = 10
 
 # Stops that don't fit their area's van are offered (oldest first) to the nearest other vans
@@ -34,6 +34,18 @@ max_route_hours = 10
 [overflow]
 neighbours = 2
 adhoc_vans = 2
+
+# The hub's day, in UK local time. The trunk leaves the building at 20:00 (ship-service's
+# TWO_PERSON_DEPARTS); at plan_at the hub plans the next day's routes from its manifest and
+# whatever is already at the hub, and texts each customer a delivery window. The trailer is
+# unloaded overnight; crews load in the morning and leave so they reach stop 1 at first_drop
+# (nobody wants a fitter at 6am). Each van does one route, and comes back when it's done.
+[schedule]
+plan_at = "20:30"
+first_drop = "10:00"
+# Customers get a 4-hour window; windows start every 2 hours from the first drop.
+window_hours = 4
+window_step_hours = 2
 
 [timing]
 # Average speed on the road, and road distance per straight-line distance.

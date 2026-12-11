@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use chrono::NaiveTime;
+use common_runtime::site_time::parse_time;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -14,7 +16,45 @@ pub struct DeliveryConfig {
     pub timing: Timing,
     #[serde(default)]
     pub overflow: Overflow,
+    #[serde(default)]
+    pub schedule: Schedule,
     pub areas: Vec<Area>,
+}
+
+/// The hub's day, in local time. The nightly trunk leaves the building at 20:00 (ship-service's
+/// `TWO_PERSON_DEPARTS`); at `plan_at` the hub plans the next day's routes from what's on it
+/// and what's already at the hub, and each customer is sent a delivery window. Crews load in
+/// the morning and set off so they reach their first stop at `first_drop`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Schedule {
+    /// "HH:MM".
+    pub plan_at: String,
+    pub first_drop: String,
+    /// Length of a customer's delivery window, and how far apart windows start.
+    pub window_hours: f64,
+    pub window_step_hours: f64,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            plan_at: "20:30".into(),
+            first_drop: "10:00".into(),
+            window_hours: 4.0,
+            window_step_hours: 2.0,
+        }
+    }
+}
+
+impl Schedule {
+    pub fn plan_time(&self) -> NaiveTime {
+        parse_time(&self.plan_at).unwrap_or_default()
+    }
+
+    pub fn first_drop_time(&self) -> NaiveTime {
+        parse_time(&self.first_drop).unwrap_or_default()
+    }
 }
 
 /// What happens to stops that don't fit their area's van.
@@ -152,13 +192,18 @@ impl DeliveryConfig {
         if v.usable_m3() <= 0.0 || v.max_weight_kg <= 0.0 || v.max_stops == 0 || v.max_route_hours <= 0.0 {
             return Err("van capacity must be positive".into());
         }
+        let s = &self.schedule;
+        parse_time(&s.plan_at)?;
+        parse_time(&s.first_drop)?;
+        if !(s.window_hours > 0.0 && s.window_step_hours > 0.0) {
+            return Err("schedule window_hours and window_step_hours must be positive".into());
+        }
         if self.timing.speed_kmh <= 0.0 || self.timing.road_factor < 1.0 {
             return Err("speed must be positive and road_factor at least 1".into());
         }
         Ok(())
     }
 
-    /// The area and district a postcode district belongs to.
     /// The ad hoc vans' names.
     pub fn adhoc_vans(&self) -> Vec<String> {
         (1..=self.overflow.adhoc_vans)
@@ -166,6 +211,7 @@ impl DeliveryConfig {
             .collect()
     }
 
+    /// The area and district a postcode district belongs to.
     pub fn locate(&self, district: &str) -> Option<(&Area, &District)> {
         self.areas.iter().find_map(|area| {
             area.districts
@@ -174,7 +220,6 @@ impl DeliveryConfig {
                 .map(|d| (area, d))
         })
     }
-
 }
 
 #[cfg(test)]
@@ -190,5 +235,6 @@ mod tests {
         assert_eq!(area.van, "VAN-02");
         assert_eq!(district.town, "Stockton-on-Tees");
         assert!(config.locate("M1").is_none());
+        assert_eq!(config.schedule.first_drop, "10:00");
     }
 }

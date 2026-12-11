@@ -11,6 +11,7 @@
 //! can carry; anything heavier than a one-person lift or longer than a metre goes to the
 //! two-person large-item partner.
 
+use common_events::Sku;
 use std::collections::BTreeMap;
 
 use common_events::packing::Carrier;
@@ -87,7 +88,7 @@ pub const SIOC: &str = "SIOC";
 /// One sellable unit to pack.
 #[derive(Debug, Clone, Copy)]
 pub struct Unit {
-    pub sku: u64,
+    pub sku: Sku,
     /// Largest first.
     pub sides_mm: [i64; 3],
     pub weight_g: i64,
@@ -107,7 +108,7 @@ pub struct Planned {
     pub sides_mm: [i64; 3],
     /// Items plus packaging.
     pub weight_g: i64,
-    pub items: BTreeMap<u64, u32>,
+    pub items: BTreeMap<Sku, u32>,
     pub fragile: bool,
     pub hazmat: bool,
     pub carrier: Carrier,
@@ -122,7 +123,7 @@ struct Load {
     weight_g: i64,
     fragile: bool,
     hazmat: bool,
-    items: BTreeMap<u64, u32>,
+    items: BTreeMap<Sku, u32>,
 }
 
 impl Load {
@@ -205,7 +206,7 @@ pub fn plan(mut units: Vec<Unit>) -> Vec<Planned> {
 mod tests {
     use super::*;
 
-    fn unit(sku: u64, sides: [i64; 3], weight_g: i64) -> Unit {
+    fn unit(sku: Sku, sides: [i64; 3], weight_g: i64) -> Unit {
         Unit {
             sku,
             sides_mm: sides,
@@ -217,7 +218,7 @@ mod tests {
 
     #[test]
     fn a_small_light_item_goes_in_an_envelope_with_amazon() {
-        let p = plan(vec![unit(1, [200, 150, 20], 100)]);
+        let p = plan(vec![unit(Sku::example(1), [200, 150, 20], 100)]);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].carton, "ENV");
         assert_eq!(p[0].weight_g, 130);
@@ -228,7 +229,7 @@ mod tests {
     fn fragile_items_never_go_in_envelopes() {
         let p = plan(vec![Unit {
             fragile: true,
-            ..unit(1, [200, 150, 20], 100)
+            ..unit(Sku::example(1), [200, 150, 20], 100)
         }]);
         assert_eq!(p[0].carton, "A");
         assert!(p[0].fragile);
@@ -237,8 +238,8 @@ mod tests {
     #[test]
     fn items_share_a_box_that_grows_to_fit() {
         let p = plan(vec![
-            unit(1, [300, 200, 100], 500),
-            unit(2, [300, 200, 100], 500),
+            unit(Sku::example(1), [300, 200, 100], 500),
+            unit(Sku::example(2), [300, 200, 100], 500),
         ]);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].carton, "C");
@@ -247,17 +248,21 @@ mod tests {
 
     #[test]
     fn heavy_orders_split_at_the_lift_limit() {
-        let p = plan((0..30).map(|_| unit(1, [100, 100, 100], 1_000)).collect());
+        let p = plan(
+            (0..30)
+                .map(|_| unit(Sku::example(1), [100, 100, 100], 1_000))
+                .collect(),
+        );
         assert_eq!(p.len(), 2);
         assert!(p.iter().all(|b| b.weight_g <= MAX_BOX_WEIGHT_G));
-        assert_eq!(p.iter().map(|b| b.items[&1]).sum::<u32>(), 30);
+        assert_eq!(p.iter().map(|b| b.items[&Sku::example(1)]).sum::<u32>(), 30);
     }
 
     #[test]
     fn oversized_items_ship_in_their_own_container_with_the_two_person_crew() {
         let p = plan(vec![
-            unit(1, [1300, 570, 290], 14_000),
-            unit(2, [200, 150, 20], 100),
+            unit(Sku::example(1), [1300, 570, 290], 14_000),
+            unit(Sku::example(2), [200, 150, 20], 100),
         ]);
         assert_eq!(p.len(), 2);
         let sioc = p.iter().find(|b| b.carton == SIOC).unwrap();
@@ -269,7 +274,7 @@ mod tests {
 
     #[test]
     fn a_washing_machine_needs_two_people() {
-        let p = plan(vec![unit(1, [850, 600, 600], 70_000)]);
+        let p = plan(vec![unit(Sku::example(1), [850, 600, 600], 70_000)]);
         assert_eq!(p[0].carton, SIOC);
         assert_eq!(p[0].carrier, Carrier::TwoPerson);
     }
@@ -277,7 +282,7 @@ mod tests {
     #[test]
     fn an_item_in_its_own_box_that_one_driver_can_carry_stays_with_amazon() {
         // Too big for carton E, but light and under a metre long.
-        let p = plan(vec![unit(1, [900, 700, 300], 8_000)]);
+        let p = plan(vec![unit(Sku::example(1), [900, 700, 300], 8_000)]);
         assert_eq!(p[0].carton, SIOC);
         assert_eq!(p[0].carrier, Carrier::Amazon);
     }

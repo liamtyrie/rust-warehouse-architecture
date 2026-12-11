@@ -21,7 +21,7 @@ import { reasonLabel, reasonTone } from '@/lib/problem'
 // to bring to Problem Solve.
 
 const { names } = useProductNames()
-const nameOf = (item: { sku: number; name: string }) => item.name || names.value.get(item.sku) || `SKU ${item.sku}`
+const nameOf = (item: { sku: string; name: string }) => item.name || names.value.get(item.sku) || `SKU ${item.sku}`
 
 // ── Stower and tote ─────────────────────────────────────────────────────────────────────────
 
@@ -137,8 +137,8 @@ function scanItem(code: string) {
   stowError.value = null
   const s = suggestion.value
   if (!text || !s || !binScanned.value) return
-  const sku = Number(text.replace(/^SKU[\s-]*/i, ''))
-  if (!Number.isInteger(sku) || sku !== s.sku) {
+  const sku = text.replace(/^SKU[\s-]*/i, '').toUpperCase()
+  if (sku !== s.sku) {
     scanError.value = `That's not the item: you scanned ${text}, the next item is SKU ${s.sku} (${nameOf(s)}).`
     focusItem()
     return
@@ -186,7 +186,7 @@ interface Done {
   key: string
   at: string
   tote_id: string
-  sku: number
+  sku: string
   name: string
   bin_id: string
   quantity: number

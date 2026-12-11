@@ -1,5 +1,6 @@
 //! Stowers: take a tote from receive and empty it into the bins stow suggests.
 
+use common_events::Sku;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -7,7 +8,7 @@ use crate::sim::{setback, vary, Ctx, Reply, Role, Stats};
 
 #[derive(Deserialize)]
 struct Suggestion {
-    sku: u64,
+    sku: Sku,
     bin_id: String,
     quantity: u32,
 }

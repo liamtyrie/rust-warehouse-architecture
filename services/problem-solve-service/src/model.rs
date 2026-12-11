@@ -1,4 +1,5 @@
 use common_events::problem_solve::{ProblemReason, ProblemSource, Resolution};
+use common_events::Sku;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,7 @@ pub struct Case {
     pub reason: ProblemReason,
     pub detail: String,
     pub receipt_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub reported_at: DateTime,
     /// The `ProblemReported` event, and the flow it belongs to, so the resolution event can

@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 /// A picker took units of a SKU out of a bin and put them in an order's tote.
 ///
@@ -14,7 +14,7 @@ pub struct ItemPicked {
     pub pick_id: String,
     pub pick_list_id: String,
     pub order_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub quantity: u32,
     pub tote_id: String,
@@ -82,7 +82,7 @@ pub struct OrderPicked {
 /// Units of a SKU in one of an order's totes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToteItem {
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub tote_id: String,
 }
@@ -112,7 +112,7 @@ pub struct PickShorted {
     pub pick_id: String,
     pub pick_list_id: String,
     pub order_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub expected: u32,
     pub found: u32,

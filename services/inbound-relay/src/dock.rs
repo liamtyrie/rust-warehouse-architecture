@@ -12,6 +12,7 @@
 //!    That writes the receipt and publishes `ItemsReceived` (with the tote) and, for damaged
 //!    units, `ProblemReported`, all in one transaction. The tote goes on to stow.
 
+use common_events::Sku;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -81,7 +82,7 @@ pub struct Case {
     pub shipment_id: u64,
     /// Position in the trailer: cases come off in this order.
     pub seq: u32,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub status: CaseStatus,
     pub unloaded_by: Option<String>,
@@ -102,7 +103,7 @@ pub struct Receipt {
     #[serde(rename = "_id")]
     pub receipt_id: String,
     pub shipment_id: u64,
-    pub sku: u64,
+    pub sku: Sku,
     /// Every unit scanned, including any damaged.
     pub quantity: u32,
     /// Units found damaged and sent to Problem Solve.
@@ -250,7 +251,7 @@ struct CaseRow {
     case_id: String,
     truck_id: String,
     shipment_id: u64,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     status: CaseStatus,
     unloaded_by: Option<String>,
@@ -327,7 +328,7 @@ async fn truck_row(dock: &Dock, truck: Truck) -> Result<TruckRow, ApiError> {
 
 #[derive(Deserialize)]
 struct ManifestCase {
-    sku: u64,
+    sku: Sku,
     quantity: u32,
 }
 
@@ -948,7 +949,7 @@ async fn try_receive(
     tracing::info!(
         case_id,
         receipt_id,
-        sku = case.sku,
+        sku = %case.sku,
         quantity = case.quantity,
         damaged,
         tote_id,
@@ -978,7 +979,7 @@ struct Summary {
 /// Units of one SKU still on their way into the building.
 #[derive(Serialize)]
 struct InFlight {
-    sku: u64,
+    sku: Sku,
     units: i64,
 }
 
@@ -999,7 +1000,7 @@ async fn in_flight(State(dock): State<Dock>) -> ApiResult<Vec<InFlight>> {
         rows.iter()
             .filter_map(|d| {
                 Some(InFlight {
-                    sku: d.get_i64("_id").ok()? as u64,
+                    sku: d.get_str("_id").ok()?.parse().ok()?,
                     units: d.get_i64("units").ok()?,
                 })
             })

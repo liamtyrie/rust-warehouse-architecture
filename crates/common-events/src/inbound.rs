@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 /// Stock has been received: a receiver opened a case from the dock, scanned its units and put
 /// them into a tote for stow.
@@ -9,7 +9,7 @@ use crate::{topics, DomainEvent};
 pub struct ItemsReceived {
     pub receipt_id: String,
     pub shipment_id: u64,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     /// Id of the associate who scanned the items.
     pub received_by: u64,

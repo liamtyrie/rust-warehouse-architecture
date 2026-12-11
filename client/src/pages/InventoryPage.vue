@@ -75,7 +75,7 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
         <CardTitle>Stock by SKU</CardTitle>
         <div class="relative w-48">
           <Search class="text-muted-foreground absolute top-1/2 left-2 size-4 -translate-y-1/2" />
-          <Input v-model="search" placeholder="SKU starts with…" class="h-8 pl-8" inputmode="numeric" />
+          <Input v-model="search" placeholder="SKU starts with…" class="h-8 pl-8" />
         </div>
       </CardHeader>
       <CardContent>

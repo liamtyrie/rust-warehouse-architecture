@@ -17,6 +17,8 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 thiserror = "2.0.21"
 mongodb = "3.10.2"
+# The same BSON crate the MongoDB driver uses, so shared types can convert into it.
+bson = "2.15.0"
 rand = "0.10.4"
 axum = "0.8.9"
 # Plain HTTP between services inside the cluster: no TLS stack needed.

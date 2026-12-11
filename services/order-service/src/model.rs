@@ -1,4 +1,5 @@
 use common_events::orders::Address;
+use common_events::Sku;
 use std::collections::BTreeMap;
 
 use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
@@ -30,7 +31,7 @@ pub enum OrderStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderLine {
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     /// The product's name when the order was placed.
     pub name: String,
@@ -99,7 +100,7 @@ pub enum ReplacementStatus {
 /// Units of the order that were short at pick, and where they'll be picked from instead.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderReplacement {
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub status: ReplacementStatus,
     pub bins: Option<Vec<BinAllocation>>,
@@ -110,7 +111,7 @@ pub struct OrderReplacement {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProductName {
     #[serde(rename = "_id")]
-    pub sku: u64,
+    pub sku: Sku,
     pub version: u64,
     pub name: String,
     #[serde(default)]

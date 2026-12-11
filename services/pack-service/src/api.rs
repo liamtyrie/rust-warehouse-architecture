@@ -1,5 +1,6 @@
 //! HTTP API: packers claim orders and pack them; dashboards read the queue.
 
+use common_events::Sku;
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
@@ -78,14 +79,14 @@ async fn outbox_stats(State(outbox): State<Outbox>) -> ApiResult<OutboxStats> {
 
 #[derive(Serialize)]
 struct ItemRow {
-    sku: u64,
+    sku: Sku,
     name: String,
     quantity: u32,
 }
 
 #[derive(Serialize)]
 struct ToteItemRow {
-    sku: u64,
+    sku: Sku,
     name: String,
     quantity: u32,
     tote_id: String,
@@ -107,7 +108,7 @@ struct PackageRow {
 }
 
 impl PackageRow {
-    fn from_package(p: &Package, names: &HashMap<u64, String>) -> Self {
+    fn from_package(p: &Package, names: &HashMap<Sku, String>) -> Self {
         Self {
             package_id: Some(p.package_id.clone()),
             carton: p.carton.clone(),
@@ -124,7 +125,7 @@ impl PackageRow {
     }
 }
 
-fn items(items: &[PackedItem], names: &HashMap<u64, String>) -> Vec<ItemRow> {
+fn items(items: &[PackedItem], names: &HashMap<Sku, String>) -> Vec<ItemRow> {
     items
         .iter()
         .map(|i| ItemRow {
@@ -174,7 +175,7 @@ struct JobRow {
 }
 
 impl JobRow {
-    fn new(job: PackJob, packages: Vec<PackageRow>, names: &HashMap<u64, String>) -> Self {
+    fn new(job: PackJob, packages: Vec<PackageRow>, names: &HashMap<Sku, String>) -> Self {
         Self {
             items: job
                 .items
@@ -201,18 +202,17 @@ impl JobRow {
 
 async fn load_products(
     outbox: &Outbox,
-    skus: Vec<u64>,
-) -> Result<HashMap<u64, Product>, mongodb::error::Error> {
-    let ids: Vec<i64> = skus.into_iter().map(|s| s as i64).collect();
+    skus: Vec<Sku>,
+) -> Result<HashMap<Sku, Product>, mongodb::error::Error> {
     let found: Vec<Product> = products(outbox)
-        .find(doc! { "_id": { "$in": ids } })
+        .find(doc! { "_id": { "$in": skus } })
         .await?
         .try_collect()
         .await?;
     Ok(found.into_iter().map(|p| (p.sku, p)).collect())
 }
 
-fn names(products: &HashMap<u64, Product>) -> HashMap<u64, String> {
+fn names(products: &HashMap<Sku, Product>) -> HashMap<Sku, String> {
     products
         .iter()
         .map(|(sku, p)| (*sku, p.name.clone()))
@@ -220,7 +220,7 @@ fn names(products: &HashMap<u64, Product>) -> HashMap<u64, String> {
 }
 
 /// The recommended packages for a job, or the SKU we know nothing about.
-fn recommend(job: &PackJob, products: &HashMap<u64, Product>) -> Result<Vec<Planned>, u64> {
+fn recommend(job: &PackJob, products: &HashMap<Sku, Product>) -> Result<Vec<Planned>, Sku> {
     let mut units = Vec::with_capacity(job.units as usize);
     for item in &job.items {
         let product = products.get(&item.sku).ok_or(item.sku)?;
@@ -509,7 +509,7 @@ enum Packed {
     /// Not claimed by this packer (unclaimed, or someone else's).
     NotYours(Option<String>),
     Repacked,
-    UnknownProduct(u64),
+    UnknownProduct(Sku),
 }
 
 /// Pack the order into the recommended cartons, print the labels (carrier and tracking number

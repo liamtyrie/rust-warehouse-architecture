@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,7 +17,7 @@ pub enum CountReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountRequested {
     pub count_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub reason: CountReason,
     pub requested_at: DateTime<Utc>,
@@ -42,7 +42,7 @@ impl DomainEvent for CountRequested {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinCounted {
     pub count_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub counted: u32,
     pub counter_id: String,

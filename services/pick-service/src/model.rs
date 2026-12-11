@@ -1,3 +1,4 @@
+use common_events::Sku;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,7 @@ pub struct PickTask {
     #[serde(rename = "_id")]
     pub task_id: String,
     pub order_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub quantity: u32,
     pub status: TaskStatus,

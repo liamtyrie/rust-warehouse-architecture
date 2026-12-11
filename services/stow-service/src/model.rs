@@ -1,3 +1,4 @@
+use common_events::Sku;
 use std::collections::HashMap;
 
 use common_events::catalog::{Dimensions, ProductDetailsChanged, Temperature};
@@ -15,7 +16,7 @@ pub struct Bin {
     pub used_volume_mm3: i64,
     pub used_weight_g: i64,
     /// Distinct SKUs currently in the bin (enforces single-SKU locations such as pallets).
-    pub skus: Vec<u64>,
+    pub skus: Vec<Sku>,
     /// Units of each SKU in the bin, keyed by SKU (as a string: MongoDB field names). Tells a
     /// pick when it has taken the last unit of a SKU, so the SKU can leave `skus`.
     #[serde(default)]
@@ -85,7 +86,7 @@ pub struct Bay {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProductReplica {
     #[serde(rename = "_id")]
-    pub sku: u64,
+    pub sku: Sku,
     pub version: u64,
     pub name: String,
     pub dimensions: Dimensions,
@@ -113,7 +114,7 @@ impl From<ProductDetailsChanged> for ProductReplica {
 /// What stow needs to know about one unit of a product to place it.
 #[derive(Debug, Clone)]
 pub struct Item {
-    pub sku: u64,
+    pub sku: Sku,
     pub dimensions_sorted_mm: [i64; 3],
     pub volume_mm3: i64,
     pub weight_g: i64,
@@ -146,7 +147,7 @@ pub struct StowedItem {
     #[serde(rename = "_id")]
     pub stow_id: String,
     pub receipt_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub bin_id: String,
     pub stowed_at: DateTime,
@@ -182,7 +183,7 @@ pub enum ToteStatus {
 /// One receipt's units in a tote.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToteItem {
-    pub sku: u64,
+    pub sku: Sku,
     pub receipt_id: String,
     /// Units that went into the tote.
     pub received: u32,
@@ -200,7 +201,7 @@ pub struct ToteItem {
 /// so two stowers are never sent to the same last bit of room.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Suggestion {
-    pub sku: u64,
+    pub sku: Sku,
     pub receipt_id: String,
     pub bin_id: String,
     pub quantity: u32,
@@ -210,7 +211,7 @@ pub struct Suggestion {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToteProblem {
     pub problem_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub reason: common_events::problem_solve::ProblemReason,
     pub detail: String,
@@ -278,7 +279,7 @@ pub(crate) mod tests {
 
     fn item(volume_mm3: i64, weight_g: i64) -> Item {
         Item {
-            sku: 1,
+            sku: Sku::example(1),
             dimensions_sorted_mm: [10, 10, 10],
             volume_mm3,
             weight_g,

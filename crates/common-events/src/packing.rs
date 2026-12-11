@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 /// Who takes a package away. Chosen at pack, because the label printed there names it.
 ///
@@ -41,7 +41,7 @@ impl Carrier {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackedItem {
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
 }
 

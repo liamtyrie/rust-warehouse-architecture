@@ -1,6 +1,7 @@
 use common_events::catalog::{Dimensions, ProductDetailsChanged};
 use common_events::packing::Package;
 use common_events::picking::ToteItem;
+use common_events::Sku;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +40,7 @@ pub struct PackJob {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Product {
     #[serde(rename = "_id")]
-    pub sku: u64,
+    pub sku: Sku,
     pub version: u64,
     pub name: String,
     pub dimensions: Dimensions,

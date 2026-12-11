@@ -8,6 +8,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use common_events::picking::{ItemPicked, OrderPicked, OrderPickingStarted, PickShorted, ToteItem};
 use common_events::EventEnvelope;
+use common_events::Sku;
 use common_outbox::{Outbox, OutboxError, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
 use futures_util::TryStreamExt;
@@ -77,7 +78,7 @@ struct TaskRow {
     task_id: String,
     order_id: String,
     tote_id: String,
-    sku: u64,
+    sku: Sku,
     bin_id: String,
     quantity: u32,
     status: TaskStatus,
@@ -304,7 +305,7 @@ struct RecentPick {
     picker_id: String,
     order_id: String,
     tote_id: String,
-    sku: u64,
+    sku: Sku,
     bin_id: String,
     quantity: u32,
     status: TaskStatus,
@@ -787,7 +788,7 @@ async fn try_pick(
         pick_list_id,
         order_id = task.order_id,
         bin_id = task.bin_id,
-        sku = task.sku,
+        sku = %task.sku,
         expected = task.quantity,
         found,
         order = ?order_status,
@@ -822,7 +823,7 @@ async fn tote_contents(
         .stream(uow.session())
         .try_collect()
         .await?;
-    let mut contents: std::collections::BTreeMap<(String, u64), u32> = Default::default();
+    let mut contents: std::collections::BTreeMap<(String, Sku), u32> = Default::default();
     for task in done {
         let units = match task.status {
             TaskStatus::Short => task.found.unwrap_or(0),

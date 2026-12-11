@@ -5,6 +5,7 @@
 //! product somewhere between its reorder level and its target, so reorders start straight away
 //! and keep coming.
 
+use common_events::Sku;
 use std::collections::HashMap;
 
 use rand::RngExt;
@@ -16,7 +17,7 @@ use crate::sim::{Api, Reply};
 
 #[derive(Deserialize)]
 struct InFlightRow {
-    sku: u64,
+    sku: Sku,
     units: i64,
 }
 
@@ -25,8 +26,8 @@ struct InFlightRow {
 /// Solve sent back). Read fresh each time, so a restarted simulation doesn't order again what's
 /// already coming, and restowed units aren't counted twice. Damaged or lost units drop out and
 /// get reordered.
-pub async fn on_the_way(api: &Api, inbound: &str, stow: &str) -> Result<HashMap<u64, u32>, String> {
-    let mut totals: HashMap<u64, u32> = HashMap::new();
+pub async fn on_the_way(api: &Api, inbound: &str, stow: &str) -> Result<HashMap<Sku, u32>, String> {
+    let mut totals: HashMap<Sku, u32> = HashMap::new();
     for (what, url) in [
         ("cases in flight", format!("{inbound}/api/cases/in-flight")),
         (
@@ -47,7 +48,7 @@ pub async fn on_the_way(api: &Api, inbound: &str, stow: &str) -> Result<HashMap<
 
 #[derive(Deserialize)]
 struct StockRow {
-    sku: u64,
+    sku: Sku,
     on_hand: i64,
     reserved: i64,
 }
@@ -59,13 +60,13 @@ struct Backorder {
 
 #[derive(Deserialize)]
 struct BackorderLine {
-    sku: u64,
+    sku: Sku,
     quantity: i64,
 }
 
 /// Units available to sell, per sku: on the shelves, less what's reserved and what customers
 /// are already waiting for.
-pub async fn available(api: &Api, inventory: &str) -> Result<HashMap<u64, i64>, String> {
+pub async fn available(api: &Api, inventory: &str) -> Result<HashMap<Sku, i64>, String> {
     let rows: Vec<StockRow> = match api.get(&format!("{inventory}/api/stock?limit=500")).await {
         Reply::Ok(rows) => rows,
         other => return Err(describe("stock", other)),
@@ -77,7 +78,7 @@ pub async fn available(api: &Api, inventory: &str) -> Result<HashMap<u64, i64>, 
         Reply::Ok(rows) => rows,
         other => return Err(describe("backorders", other)),
     };
-    let mut available: HashMap<u64, i64> = rows
+    let mut available: HashMap<Sku, i64> = rows
         .into_iter()
         .map(|r| (r.sku, r.on_hand - r.reserved))
         .collect();
@@ -100,16 +101,16 @@ fn describe<T>(what: &str, reply: Reply<T>) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn order(
     popularity: &Popularity,
-    available: &HashMap<u64, i64>,
-    on_the_way: &HashMap<u64, u32>,
+    available: &HashMap<Sku, i64>,
+    on_the_way: &HashMap<Sku, u32>,
     reorder_days: f64,
     target_days: f64,
     max_products: usize,
     max_cases: u32,
-    case_size: impl Fn(u64) -> u32,
-) -> Vec<(u64, u32, u32)> {
+    case_size: impl Fn(Sku) -> u32,
+) -> Vec<(Sku, u32, u32)> {
     // (days of cover, sku, units short of target)
-    let mut low: Vec<(f64, u64, f64)> = popularity
+    let mut low: Vec<(f64, Sku, f64)> = popularity
         .demand()
         .iter()
         .filter(|(_, per_day)| *per_day > 0.0)
@@ -175,7 +176,7 @@ pub async fn restock(
                 Reply::Ok(p) => {
                     short += u64::from(left.max(p.no_space));
                     tracing::warn!(
-                        sku,
+                        %sku,
                         wanted,
                         missing = left,
                         "No room for all its opening stock"

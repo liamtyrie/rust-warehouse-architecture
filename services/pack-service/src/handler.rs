@@ -110,7 +110,7 @@ impl MessageHandler for ProductReplicaHandler {
         match self
             .products
             .replace_one(
-                doc! { "_id": product.sku as i64, "version": { "$lt": product.version as i64 } },
+                doc! { "_id": product.sku, "version": { "$lt": product.version as i64 } },
                 &product,
             )
             .upsert(true)

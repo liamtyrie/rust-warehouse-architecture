@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 /// Which station sent the stock to Problem Solve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ pub struct ProblemReported {
     /// Human-readable specifics, e.g. why no location fits.
     pub detail: String,
     pub receipt_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub reported_at: DateTime<Utc>,
 }
@@ -84,7 +84,7 @@ pub struct ProblemResolved {
     pub problem_id: String,
     pub resolution: Resolution,
     pub receipt_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,

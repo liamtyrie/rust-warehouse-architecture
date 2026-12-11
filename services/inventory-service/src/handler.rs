@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use chrono::Utc;
+use common_events::Sku;
 use common_events::{
     icqa::{BinCounted, CountRequested},
     inventory::{MovementReason, StockAdjusted, StockLevelChanged},
@@ -22,7 +23,7 @@ use crate::model::{BinStock, LedgerEntry, SkuStock};
 
 /// One change to a bin's stock, and when it happened in the building.
 struct Movement<'a> {
-    sku: u64,
+    sku: Sku,
     bin_id: &'a str,
     delta: i64,
     reason: MovementReason,
@@ -98,10 +99,10 @@ impl InventoryHandler {
         uow.commit().await?;
 
         if !filled.is_empty() {
-            tracing::info!(sku = stowed.sku, orders = ?filled, "Backorders allocated");
+            tracing::info!(sku = %stowed.sku, orders = ?filled, "Backorders allocated");
         }
         tracing::info!(
-            sku = change.sku,
+            sku = %change.sku,
             bin_id = change.bin_id,
             delta = change.delta,
             bin_on_hand = change.bin_on_hand,
@@ -115,7 +116,7 @@ impl InventoryHandler {
     async fn release_reservation(
         &self,
         uow: &mut UnitOfWork,
-        sku: u64,
+        sku: Sku,
         bin_key: &str,
         units: i64,
     ) -> Result<(), InventoryError> {
@@ -127,10 +128,7 @@ impl InventoryHandler {
             .session(uow.session())
             .await?;
         self.sku_stock
-            .update_one(
-                doc! { "_id": sku as i64 },
-                doc! { "$inc": { "reserved": -units } },
-            )
+            .update_one(doc! { "_id": sku }, doc! { "$inc": { "reserved": -units } })
             .session(uow.session())
             .await?;
         Ok(())
@@ -164,7 +162,7 @@ impl InventoryHandler {
                 doc! {
                     "$inc": { "on_hand": delta },
                     "$set": { "updated_at": now },
-                    "$setOnInsert": { "sku": sku as i64, "bin_id": bin_id },
+                    "$setOnInsert": { "sku": sku, "bin_id": bin_id },
                 },
             )
             .upsert(true)
@@ -176,7 +174,7 @@ impl InventoryHandler {
         let total = self
             .sku_stock
             .find_one_and_update(
-                doc! { "_id": sku as i64 },
+                doc! { "_id": sku },
                 doc! {
                     "$inc": { "on_hand": delta },
                     "$set": { "updated_at": now },
@@ -342,7 +340,7 @@ impl PickHandler {
             uow.commit().await?;
             tracing::info!(
                 order_id = picked.order_id,
-                sku = picked.sku,
+                sku = %picked.sku,
                 bin_id = picked.bin_id,
                 quantity = picked.quantity,
                 counted_at = %counted_at,
@@ -372,7 +370,7 @@ impl PickHandler {
             // Picked more than the books said was there: the books were wrong. A count will
             // put them right; make it visible meanwhile.
             tracing::warn!(
-                sku = picked.sku,
+                sku = %picked.sku,
                 bin_id = picked.bin_id,
                 bin_on_hand = change.bin_on_hand,
                 "Bin went negative"
@@ -380,7 +378,7 @@ impl PickHandler {
         }
         tracing::info!(
             order_id = picked.order_id,
-            sku = picked.sku,
+            sku = %picked.sku,
             bin_id = picked.bin_id,
             quantity = picked.quantity,
             bin_on_hand = change.bin_on_hand,
@@ -429,13 +427,13 @@ impl ShortHandler {
         match status {
             Some(RequestStatus::Allocated) => tracing::info!(
                 order_id = short.order_id,
-                sku = short.sku,
+                sku = %short.sku,
                 missing = short.missing(),
                 "Short pick replaced from another bin"
             ),
             Some(RequestStatus::Pending) => tracing::info!(
                 order_id = short.order_id,
-                sku = short.sku,
+                sku = %short.sku,
                 missing = short.missing(),
                 "Short pick waiting for stock"
             ),
@@ -491,7 +489,7 @@ impl CountHandler {
                 doc! {
                     "$inc": { "holds": 1_i64 },
                     "$setOnInsert": {
-                        "sku": request.sku as i64,
+                        "sku": request.sku,
                         "bin_id": &request.bin_id,
                         "on_hand": 0_i64,
                         "reserved": 0_i64,
@@ -505,7 +503,7 @@ impl CountHandler {
         uow.commit().await?;
         tracing::info!(
             bin_id = request.bin_id,
-            sku = request.sku,
+            sku = %request.sku,
             count_id = request.count_id,
             "Bin on hold for a count"
         );
@@ -567,7 +565,7 @@ impl CountHandler {
         if superseded {
             tracing::warn!(
                 bin_id = count.bin_id,
-                sku = count.sku,
+                sku = %count.sku,
                 "Count arrived after a later count of the same bin; books left as they are"
             );
         }
@@ -611,11 +609,11 @@ impl CountHandler {
         uow.commit().await?;
 
         if !filled.is_empty() {
-            tracing::info!(sku = count.sku, orders = ?filled, "Waiting orders allocated after count");
+            tracing::info!(sku = %count.sku, orders = ?filled, "Waiting orders allocated after count");
         }
         tracing::info!(
             bin_id = count.bin_id,
-            sku = count.sku,
+            sku = %count.sku,
             books_before,
             counted,
             delta,
@@ -629,7 +627,7 @@ impl CountHandler {
 async fn picked_since(
     inventory: &InventoryHandler,
     uow: &mut UnitOfWork,
-    sku: u64,
+    sku: Sku,
     bin_id: &str,
     since: DateTime,
 ) -> Result<i64, InventoryError> {
@@ -638,7 +636,7 @@ async fn picked_since(
         .clone_with_type::<Document>()
         .aggregate([
             doc! { "$match": {
-                "sku": sku as i64,
+                "sku": sku,
                 "bin_id": bin_id,
                 "reason": to_bson(&MovementReason::Pick).map_err(mongodb::error::Error::from)?,
                 "event_at": { "$gt": since },
@@ -701,14 +699,14 @@ mod tests {
         for bin in ["EARLY", "LATE", "OLD"] {
             db.collection::<Document>("bin_stock")
                 .insert_one(doc! {
-                    "_id": BinStock::key(7, bin), "sku": 7_i64, "bin_id": bin,
+                    "_id": BinStock::key(Sku::example(7), bin), "sku": Sku::example(7), "bin_id": bin,
                     "on_hand": 10_i64, "reserved": 1_i64, "updated_at": DateTime::now(),
                 })
                 .await
                 .unwrap();
         }
         db.collection::<Document>("sku_stock")
-            .insert_one(doc! { "_id": 7_i64, "on_hand": 30_i64, "reserved": 3_i64 })
+            .insert_one(doc! { "_id": Sku::example(7), "on_hand": 30_i64, "reserved": 3_i64 })
             .await
             .unwrap();
 
@@ -717,7 +715,7 @@ mod tests {
                 pick_id: format!("pick-{bin}"),
                 pick_list_id: "list".into(),
                 order_id: "order".into(),
-                sku: 7,
+                sku: Sku::example(7),
                 bin_id: bin.into(),
                 quantity: 1,
                 tote_id: "tote".into(),
@@ -728,7 +726,7 @@ mod tests {
         let count = |bin: &str, counted: u32, minutes: i64| {
             EventEnvelope::new(BinCounted {
                 count_id: format!("count-{bin}-{minutes}"),
-                sku: 7,
+                sku: Sku::example(7),
                 bin_id: bin.into(),
                 counted,
                 counter_id: "counter".into(),
@@ -739,7 +737,7 @@ mod tests {
             let db = db.clone();
             async move {
                 db.collection::<Document>("bin_stock")
-                    .find_one(doc! { "_id": BinStock::key(7, bin) })
+                    .find_one(doc! { "_id": BinStock::key(Sku::example(7), bin) })
                     .await
                     .unwrap()
                     .unwrap()
@@ -765,7 +763,7 @@ mod tests {
         );
         let reserved = db
             .collection::<Document>("sku_stock")
-            .find_one(doc! { "_id": 7_i64 })
+            .find_one(doc! { "_id": Sku::example(7) })
             .await
             .unwrap()
             .unwrap()

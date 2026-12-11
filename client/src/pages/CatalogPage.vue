@@ -15,6 +15,9 @@ const search = ref('')
 const q = refDebounced(search, 300)
 const products = useProducts(q, 100)
 
+/** "small_appliance" → "Small appliance". */
+const categoryLabel = (c: string) => (c.charAt(0).toUpperCase() + c.slice(1)).replace(/_/g, ' ')
+
 const temperatureTone: Record<string, string> = {
   chilled: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
   frozen: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400',
@@ -34,7 +37,7 @@ const temperatureTone: Record<string, string> = {
       </CardTitle>
       <div class="relative w-64">
         <Search class="text-muted-foreground absolute top-1/2 left-2 size-4 -translate-y-1/2" />
-        <Input v-model="search" placeholder="Name or SKU…" class="h-8 pl-8" />
+        <Input v-model="search" placeholder="Brand, model, SKU or EAN…" class="h-8 pl-8" />
       </div>
     </CardHeader>
     <CardContent>
@@ -42,8 +45,10 @@ const temperatureTone: Record<string, string> = {
       <Table v-else>
         <TableHeader>
           <TableRow>
-            <TableHead>SKU</TableHead>
-            <TableHead>Name</TableHead>
+            <TableHead>SKU / EAN</TableHead>
+            <TableHead>Brand</TableHead>
+            <TableHead>Model</TableHead>
+            <TableHead>Category</TableHead>
             <TableHead class="text-right">L × W × H (mm)</TableHead>
             <TableHead class="text-right">Weight (g)</TableHead>
             <TableHead>Temperature</TableHead>
@@ -53,8 +58,19 @@ const temperatureTone: Record<string, string> = {
         </TableHeader>
         <TableBody>
           <TableRow v-for="p in products.data.value?.items ?? []" :key="p.sku">
-            <TableCell class="font-mono">{{ p.sku }}</TableCell>
-            <TableCell class="max-w-72 truncate">{{ p.name }}</TableCell>
+            <TableCell class="font-mono">
+              <div>{{ p.sku }}</div>
+              <div v-if="p.ean" class="text-muted-foreground text-xs">{{ p.ean }}</div>
+            </TableCell>
+            <TableCell class="font-medium">{{ p.brand ?? '—' }}</TableCell>
+            <TableCell class="max-w-72" :title="p.name">
+              <template v-if="p.model">
+                <div class="truncate">{{ p.model }}</div>
+                <div v-if="p.variant" class="text-muted-foreground truncate text-xs">{{ p.variant }}</div>
+              </template>
+              <div v-else class="truncate">{{ p.name }}</div>
+            </TableCell>
+            <TableCell class="text-muted-foreground text-xs">{{ p.category ? categoryLabel(p.category) : '—' }}</TableCell>
             <TableCell class="text-right font-mono text-xs tabular-nums">
               {{ p.dimensions.length_mm }} × {{ p.dimensions.width_mm }} × {{ p.dimensions.height_mm }}
             </TableCell>
@@ -76,7 +92,7 @@ const temperatureTone: Record<string, string> = {
             <TableCell class="text-right font-mono">v{{ p.version }}</TableCell>
           </TableRow>
           <TableRow v-if="products.data.value && !products.data.value.items.length">
-            <TableCell colspan="7" class="text-muted-foreground py-6 text-center">No products match.</TableCell>
+            <TableCell colspan="9" class="text-muted-foreground py-6 text-center">No products match.</TableCell>
           </TableRow>
         </TableBody>
       </Table>

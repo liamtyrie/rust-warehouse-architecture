@@ -1,6 +1,7 @@
 //! Read-only HTTP API for dashboards: how full the building is, and recent put-aways. The stow
 //! station's routes are in [`crate::station`].
 
+use common_events::Sku;
 use std::collections::BTreeMap;
 
 use axum::extract::{Query, State};
@@ -148,7 +149,7 @@ async fn storage(State(db): State<Database>) -> ApiResult<Storage> {
 struct StowedRow {
     stow_id: String,
     receipt_id: String,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     bin_id: String,
     stowed_at: String,

@@ -715,7 +715,7 @@ The dock:
 
 #### Catalog
 
-Every product: SKU, name, size, weight, storage temperature, handling (fragile, hazmat) and the version of its details. Searchable by name or SKU. An import that lists a SKU twice uses the first row and skips the rest with a warning; otherwise both would become the same new version and the services' copies could disagree with the catalog.
+Every product: SKU and barcode, brand, model and variant, category, size, weight, storage temperature, handling (fragile, hazmat) and the version of its details. Searchable by brand, model, name, SKU or barcode. An import that lists a SKU twice uses the first row and skips the rest with a warning; otherwise both would become the same new version and the services' copies could disagree with the catalog.
 
 #### Kafka
 
@@ -800,5 +800,18 @@ Units that could never fit anywhere, or that find every suitable location full, 
 An invalid layout (bad ranges, duplicate bin IDs, unknown placeholders, zero capacity) fails `setup` before anything is changed, and pick-service (which reads the layout for its walking routes) won't start with one.
 
 Products come from [`seed/products.csv`](seed/products.csv), or set `CATALOG_CSV`. `catalog-service import` registers new products and publishes a new version of any that changed.
+
+The seed catalog is about 300 consumer-tech products of the kind a UK fulfilment centre ships: phones, tablets, laptops, TVs, audio, wearables, gaming, cameras, smart home, accessories, small appliances, and installable large appliances (fridge-freezers, washing machines, dishwashers, cookers). Each row has:
+
+| Column | Meaning |
+|---|---|
+| `sku` | ASIN-style ID: 10 digits or upper-case letters, e.g. `B0E4ADGGE5`. Every service, event and API uses this as the product's ID. |
+| `brand`, `model`, `variant` | Make, model and variant (storage, colour or size). |
+| `ean` | EAN-13 barcode. The import refuses a row with a wrong check digit. |
+| `name` | Full display name. |
+| `length_mm`, `width_mm`, `height_mm`, `weight_g` | Size and weight of the retail box. |
+| `temperature`, `hazmat_class`, `fragile`, `category` | Handling. `UN3480` marks loose lithium batteries and power banks; `UN3481` marks battery-first equipment such as power stations. Both go to the dangerous-goods cage. |
+
+The models are real products, but the ASINs and EANs are made up. The EANs use GS1's 200–299 range, which is reserved for internal use, so they can't clash with a real barcode. The order of the rows is the sales rank: `warehouse-sim` orders the first rows most often.
 
 Building needs `cmake` (`brew install cmake`) for librdkafka. Services connect to `mongodb://localhost:27017/?directConnection=true` and `localhost:9092` by default. Override these with `MONGODB_URI` and `KAFKA_BROKERS`.

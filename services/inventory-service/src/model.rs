@@ -1,4 +1,5 @@
 use common_events::inventory::MovementReason;
+use common_events::Sku;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct BinStock {
     #[serde(rename = "_id")]
     pub id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub on_hand: i64,
     pub updated_at: DateTime,
@@ -18,7 +19,7 @@ pub struct BinStock {
 }
 
 impl BinStock {
-    pub fn key(sku: u64, bin_id: &str) -> String {
+    pub fn key(sku: Sku, bin_id: &str) -> String {
         format!("{sku}:{bin_id}")
     }
 }
@@ -31,7 +32,7 @@ impl BinStock {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SkuStock {
     #[serde(rename = "_id")]
-    pub sku: u64,
+    pub sku: Sku,
     pub on_hand: i64,
     pub reserved: i64,
     pub updated_at: DateTime,
@@ -45,7 +46,7 @@ pub struct LedgerEntry {
     /// even without the inbox.
     #[serde(rename = "_id")]
     pub movement_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub delta: i64,
     pub reason: MovementReason,

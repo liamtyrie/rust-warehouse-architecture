@@ -1,4 +1,5 @@
 use common_events::icqa::CountReason;
+use common_events::Sku;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +21,7 @@ pub enum CountStatus {
 pub struct CountTask {
     #[serde(rename = "_id")]
     pub count_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub reason: CountReason,
     pub status: CountStatus,

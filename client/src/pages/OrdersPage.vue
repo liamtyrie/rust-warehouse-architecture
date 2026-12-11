@@ -50,7 +50,7 @@ const age = (iso: string) => duration(Math.max(0, (now.value - new Date(iso).get
 const twoPerson = (order: Order) => order.packages?.some((p) => p.carrier === 'two_person') ?? false
 const trackLink = (order: Order) => ({ path: '/delivery/track', query: { q: order.order_id } })
 
-const nameOf = (order: Order, sku: number) =>
+const nameOf = (order: Order, sku: string) =>
   order.lines.find((l) => l.sku === sku)?.name ?? names.value.get(sku) ?? '–'
 </script>
 

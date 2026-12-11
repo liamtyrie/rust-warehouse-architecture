@@ -16,6 +16,7 @@
 //! touch the same `sku_stock` document, so one gets a write conflict and is retried: stock is
 //! never promised twice.
 
+use common_events::Sku;
 use std::collections::BTreeMap;
 
 use chrono::Utc;
@@ -63,7 +64,7 @@ pub struct Replacement {
     #[serde(rename = "_id")]
     pub replacement_id: String,
     pub order_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub status: RequestStatus,
     /// The bin the units were missing from.
@@ -91,7 +92,7 @@ pub enum AllocationError {
 
 /// One line per SKU, quantities summed.
 pub fn merge_lines(lines: &[OrderLine]) -> Vec<OrderLine> {
-    let mut merged: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut merged: BTreeMap<Sku, u32> = BTreeMap::new();
     for line in lines {
         *merged.entry(line.sku).or_default() += line.quantity;
     }
@@ -159,7 +160,7 @@ impl Allocator {
             // conflict and one is retried.
             self.sku_stock
                 .update_one(
-                    doc! { "_id": line.sku as i64 },
+                    doc! { "_id": line.sku },
                     doc! { "$inc": { "reserved": i64::from(line.quantity) } },
                 )
                 .session(&mut *session)
@@ -178,14 +179,14 @@ impl Allocator {
     async fn candidates(
         &self,
         session: &mut ClientSession,
-        sku: u64,
+        sku: Sku,
         exclude: &[String],
     ) -> Result<Vec<Candidate>, AllocationError> {
         let mut cursor = self
             .bin_stock
             .aggregate([
                 doc! { "$match": {
-                    "sku": sku as i64,
+                    "sku": sku,
                     "bin_id": { "$nin": exclude },
                     "holds": { "$not": { "$gt": 0 } },
                 } },
@@ -354,7 +355,7 @@ impl Allocations {
     pub async fn retry_backorders<C>(
         &self,
         uow: &mut UnitOfWork,
-        sku: u64,
+        sku: Sku,
         cause: &EventEnvelope<C>,
     ) -> Result<Vec<String>, AllocationError> {
         let mut filled = self.retry_replacements(uow, sku, cause).await?;
@@ -365,10 +366,10 @@ impl Allocations {
     async fn retry_orders<C>(
         &self,
         uow: &mut UnitOfWork,
-        sku: u64,
+        sku: Sku,
         cause: &EventEnvelope<C>,
     ) -> Result<Vec<String>, AllocationError> {
-        let base = doc! { "status": to_bson(&RequestStatus::Pending)?, "lines.sku": sku as i64 };
+        let base = doc! { "status": to_bson(&RequestStatus::Pending)?, "lines.sku": sku };
         let mut after: Option<(DateTime, String)> = None;
         let mut tried = 0;
         let mut allocated_orders = Vec::new();
@@ -464,7 +465,7 @@ impl Allocations {
         self.allocator
             .sku_stock
             .update_one(
-                doc! { "_id": short.sku as i64 },
+                doc! { "_id": short.sku },
                 doc! { "$inc": { "reserved": -missing } },
             )
             .session(uow.session())
@@ -557,10 +558,10 @@ impl Allocations {
     async fn retry_replacements<C>(
         &self,
         uow: &mut UnitOfWork,
-        sku: u64,
+        sku: Sku,
         cause: &EventEnvelope<C>,
     ) -> Result<Vec<String>, AllocationError> {
-        let base = doc! { "status": to_bson(&RequestStatus::Pending)?, "sku": sku as i64 };
+        let base = doc! { "status": to_bson(&RequestStatus::Pending)?, "sku": sku };
         let mut after: Option<(DateTime, String)> = None;
         let mut tried = 0;
         let mut filled = Vec::new();
@@ -619,19 +620,19 @@ mod tests {
     fn merges_duplicate_skus_and_drops_zero_lines() {
         let merged = merge_lines(&[
             OrderLine {
-                sku: 2,
+                sku: Sku::example(2),
                 quantity: 1,
             },
             OrderLine {
-                sku: 1,
+                sku: Sku::example(1),
                 quantity: 2,
             },
             OrderLine {
-                sku: 2,
+                sku: Sku::example(2),
                 quantity: 3,
             },
             OrderLine {
-                sku: 3,
+                sku: Sku::example(3),
                 quantity: 0,
             },
         ]);
@@ -639,11 +640,11 @@ mod tests {
             merged,
             vec![
                 OrderLine {
-                    sku: 1,
+                    sku: Sku::example(1),
                     quantity: 2
                 },
                 OrderLine {
-                    sku: 2,
+                    sku: Sku::example(2),
                     quantity: 4
                 },
             ]
@@ -660,7 +661,7 @@ mod tests {
             Utc::now().timestamp_nanos_opt().unwrap()
         );
         let db = common_outbox::connect(&name).await.unwrap();
-        let sku: u64 = 42;
+        let sku = Sku::example(42);
         let start = Utc::now().timestamp_millis() - 3_600_000;
         let request = |n: i64, quantity: u32| AllocationRequest {
             order_id: format!("order-{n:02}"),
@@ -680,11 +681,13 @@ mod tests {
             .unwrap();
         // One unit arrives.
         db.collection::<Document>("bin_stock")
-            .insert_one(doc! { "_id": "42:B1", "sku": 42_i64, "bin_id": "B1", "on_hand": 1_i64 })
+            .insert_one(
+                doc! { "_id": crate::model::BinStock::key(sku, "B1"), "sku": Sku::example(42), "bin_id": "B1", "on_hand": 1_i64 },
+            )
             .await
             .unwrap();
         db.collection::<Document>("sku_stock")
-            .insert_one(doc! { "_id": 42_i64, "on_hand": 1_i64, "reserved": 0_i64 })
+            .insert_one(doc! { "_id": Sku::example(42), "on_hand": 1_i64, "reserved": 0_i64 })
             .await
             .unwrap();
 
@@ -703,7 +706,7 @@ mod tests {
         uow.commit().await.unwrap();
         let reserved = db
             .collection::<Document>("sku_stock")
-            .find_one(doc! { "_id": 42_i64 })
+            .find_one(doc! { "_id": Sku::example(42) })
             .await
             .unwrap()
             .unwrap()

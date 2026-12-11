@@ -1,6 +1,7 @@
 //! HTTP API for stow stations: stowers claim totes and empty them into the bins stow
 //! suggests; dashboards read the queue.
 
+use common_events::Sku;
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
@@ -79,7 +80,7 @@ where
 
 #[derive(Serialize)]
 struct ItemRow {
-    sku: u64,
+    sku: Sku,
     name: String,
     receipt_id: String,
     received: u32,
@@ -100,7 +101,7 @@ struct Location {
 
 #[derive(Serialize)]
 struct SuggestionRow {
-    sku: u64,
+    sku: Sku,
     name: String,
     bin_id: String,
     quantity: u32,
@@ -110,7 +111,7 @@ struct SuggestionRow {
 #[derive(Serialize)]
 struct ProblemRow {
     problem_id: String,
-    sku: u64,
+    sku: Sku,
     name: String,
     quantity: u32,
     reason: common_events::problem_solve::ProblemReason,
@@ -138,12 +139,11 @@ struct ToteRow {
 
 async fn names(
     handler: &StowHandler,
-    skus: Vec<u64>,
-) -> mongodb::error::Result<HashMap<u64, String>> {
-    let ids: Vec<i64> = skus.into_iter().map(|s| s as i64).collect();
+    skus: Vec<Sku>,
+) -> mongodb::error::Result<HashMap<Sku, String>> {
     let found: Vec<ProductReplica> = handler
         .products()
-        .find(doc! { "_id": { "$in": ids } })
+        .find(doc! { "_id": { "$in": skus } })
         .await?
         .try_collect()
         .await?;
@@ -176,7 +176,7 @@ async fn rows(handler: &StowHandler, totes: Vec<StowTote>) -> Result<Vec<ToteRow
             .map(|b| (b.id.clone(), b))
             .collect()
     };
-    let name = |sku: u64| names.get(&sku).cloned().unwrap_or_default();
+    let name = |sku: Sku| names.get(&sku).cloned().unwrap_or_default();
     Ok(totes
         .into_iter()
         .map(|t| ToteRow {
@@ -296,7 +296,7 @@ struct StowerRequest {
 /// - 201 new, 200 resumed, 204 nothing to stow, 503 a product's details haven't arrived yet.
 #[derive(Deserialize)]
 struct OpeningStockRequest {
-    sku: u64,
+    sku: Sku,
     quantity: u32,
 }
 
@@ -409,7 +409,7 @@ struct StowRequest {
     /// The bin the stower scanned.
     bin_id: String,
     /// The item the stower scanned.
-    sku: u64,
+    sku: Sku,
 }
 
 enum Stowed {
@@ -418,7 +418,7 @@ enum Stowed {
     NotYours,
     NothingToStow,
     WrongBin(String),
-    WrongItem(u64),
+    WrongItem(Sku),
 }
 
 /// Confirm the suggested put-away: the stower scanned the suggested bin and the item. Records
@@ -460,7 +460,7 @@ async fn try_stow(
     trip_id: &str,
     stower_id: &str,
     bin_id: &str,
-    sku: u64,
+    sku: Sku,
 ) -> Result<Stowed, StowError> {
     let mut uow = handler.outbox().begin().await?;
     let Some(tote) = handler
@@ -510,7 +510,7 @@ struct Summary {
 /// Units of one SKU waiting in totes.
 #[derive(Serialize)]
 struct InFlight {
-    sku: u64,
+    sku: Sku,
     units: i64,
 }
 
@@ -537,7 +537,7 @@ async fn in_flight(State(handler): State<StowHandler>) -> ApiResult<Vec<InFlight
         rows.iter()
             .filter_map(|d| {
                 Some(InFlight {
-                    sku: d.get_i64("_id").ok()? as u64,
+                    sku: d.get_str("_id").ok()?.parse().ok()?,
                     units: d.get_i64("units").ok()?,
                 })
             })

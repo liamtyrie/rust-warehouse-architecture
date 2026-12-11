@@ -4,6 +4,7 @@
 use axum::extract::{Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
+use common_events::Sku;
 use common_outbox::{Outbox, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiResult, ListParams};
 use futures_util::TryStreamExt;
@@ -77,7 +78,7 @@ struct StoredReceipt {
     #[serde(rename = "_id")]
     receipt_id: String,
     shipment_id: u64,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     #[serde(default)]
     damaged: u32,
@@ -93,7 +94,7 @@ struct StoredReceipt {
 struct ReceiptRow {
     receipt_id: String,
     shipment_id: u64,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     damaged: u32,
     received_by: u64,

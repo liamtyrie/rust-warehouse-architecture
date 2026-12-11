@@ -1,5 +1,6 @@
 //! HTTP API: the case queue, and the one write in the dashboard: resolving a case.
 
+use common_events::Sku;
 use std::collections::BTreeMap;
 
 use axum::extract::{Path, Query, State};
@@ -66,7 +67,7 @@ struct CaseRow {
     reason: ProblemReason,
     detail: String,
     receipt_id: String,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     reported_at: String,
     resolution: Option<Resolution>,
@@ -99,7 +100,7 @@ impl From<Case> for CaseRow {
 struct ListParams {
     status: Option<CaseStatus>,
     /// Only cases for this SKU (what a scan station asks for).
-    sku: Option<u64>,
+    sku: Option<Sku>,
     limit: Option<i64>,
 }
 
@@ -115,7 +116,7 @@ async fn list(
     };
     let mut filter = doc! { "status": to_bson(&status)? };
     if let Some(sku) = params.sku {
-        filter.insert("sku", sku as i64);
+        filter.insert("sku", sku);
     }
     let found: Vec<Case> = cases(&outbox)
         .find(filter)
@@ -347,7 +348,7 @@ async fn try_resolve(
     tracing::info!(
         problem_id = case.problem_id,
         split_from = case.split_from,
-        sku = case.sku,
+        sku = %case.sku,
         quantity,
         resolution = ?request.resolution,
         "Case resolved"

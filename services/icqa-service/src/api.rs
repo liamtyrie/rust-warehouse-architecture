@@ -8,6 +8,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use common_events::icqa::{BinCounted, CountReason};
 use common_events::EventEnvelope;
+use common_events::Sku;
 use common_outbox::{Outbox, OutboxError, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
 use futures_util::TryStreamExt;
@@ -49,7 +50,7 @@ async fn outbox_stats(State(outbox): State<Outbox>) -> ApiResult<OutboxStats> {
 #[derive(Serialize)]
 struct CountRow {
     count_id: String,
-    sku: u64,
+    sku: Sku,
     bin_id: String,
     reason: CountReason,
     status: CountStatus,
@@ -311,7 +312,7 @@ async fn try_submit(
     tracing::info!(
         count_id,
         bin_id = count.bin_id,
-        sku = count.sku,
+        sku = %count.sku,
         counted,
         counter_id,
         "Counted"

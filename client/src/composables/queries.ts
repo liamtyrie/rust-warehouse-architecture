@@ -201,7 +201,7 @@ export function useClaimStowTote() {
 export function useStowItem() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ tripId, ...body }: { tripId: string; stower_id: string; bin_id: string; sku: number }) =>
+    mutationFn: ({ tripId, ...body }: { tripId: string; stower_id: string; bin_id: string; sku: string }) =>
       postToService<StowTote>(STOW, `stow-totes/${encodeURIComponent(tripId)}/stow`, body),
     onSettled: () => {
       client.invalidateQueries({ queryKey: ['stow'] })
@@ -228,7 +228,7 @@ export function useProductNames() {
     staleTime: 60_000,
   })
   const names = computed(() => {
-    const map = new Map<number, string>()
+    const map = new Map<string, string>()
     for (const p of query.data.value?.items ?? []) map.set(p.sku, p.name)
     return map
   })
@@ -253,7 +253,7 @@ export function useProblemCases(status: 'open' | 'resolved', limit = 50) {
 }
 
 /** Open cases for one SKU, oldest first: what a scan station shows after a scan. */
-export function useOpenCasesForSku(sku: MaybeRefOrGetter<number | null>) {
+export function useOpenCasesForSku(sku: MaybeRefOrGetter<string | null>) {
   return useQuery({
     queryKey: computed(() => ['problem-solve', 'cases', 'sku', toValue(sku)]),
     queryFn: () =>
@@ -263,7 +263,7 @@ export function useOpenCasesForSku(sku: MaybeRefOrGetter<number | null>) {
 }
 
 /** One product by exact SKU (null if the catalog doesn't know it). */
-export function useProduct(sku: MaybeRefOrGetter<number | null>) {
+export function useProduct(sku: MaybeRefOrGetter<string | null>) {
   return useQuery({
     queryKey: computed(() => ['catalog', 'product', toValue(sku)]),
     queryFn: async () => {

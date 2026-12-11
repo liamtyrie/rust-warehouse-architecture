@@ -8,6 +8,7 @@
 
 use async_trait::async_trait;
 use common_events::inventory::{MovementReason, StockLevelChanged};
+use common_events::Sku;
 use common_events::{DomainEvent, EventEnvelope};
 use common_kafka::{KafkaError, KafkaResult, MessageHandler};
 use common_outbox::{Outbox, OutboxError};
@@ -24,7 +25,7 @@ enum PickError {
     #[error("MongoDB error: {0}")]
     Mongo(#[from] mongodb::error::Error),
     #[error("No product details for sku {0}")]
-    UnknownProduct(u64),
+    UnknownProduct(Sku),
 }
 
 /// Inventory's movements, applied to bin space.
@@ -65,7 +66,7 @@ impl PickHandler {
         if change.reason == MovementReason::Adjustment {
             tracing::info!(
                 bin_id = change.bin_id,
-                sku = change.sku,
+                sku = %change.sku,
                 delta = change.delta,
                 "Bin space corrected to count"
             );
@@ -82,7 +83,7 @@ impl PickHandler {
     async fn change_units(
         &self,
         uow: &mut common_outbox::UnitOfWork,
-        sku: u64,
+        sku: Sku,
         bin_id: &str,
         delta: i64,
     ) -> Result<(), PickError> {
@@ -103,7 +104,7 @@ impl PickHandler {
         let current = if delta > 0 || recorded.is_none() {
             let product = self
                 .products
-                .find_one(doc! { "_id": sku as i64 })
+                .find_one(doc! { "_id": sku })
                 .session(uow.session())
                 .await?
                 .ok_or(PickError::UnknownProduct(sku))?;
@@ -141,7 +142,7 @@ impl PickHandler {
             if left < 0 {
                 tracing::warn!(
                     bin_id,
-                    sku,
+                    %sku,
                     left,
                     "More taken out than stow put in this bin"
                 );
@@ -151,7 +152,7 @@ impl PickHandler {
                     "used_volume_mm3": change.volume_mm3,
                     "used_weight_g": change.weight_g,
                 },
-                "$pull": { "skus": sku as i64 },
+                "$pull": { "skus": sku },
                 "$unset": { &contents: "", &space: "" },
             }
         } else {
@@ -179,7 +180,7 @@ impl PickHandler {
             };
             update.insert("$inc", inc);
             if delta > 0 {
-                update.insert("$addToSet", doc! { "skus": sku as i64 });
+                update.insert("$addToSet", doc! { "skus": sku });
             }
             update
         };
@@ -197,7 +198,7 @@ impl PickHandler {
                 .session(uow.session())
                 .await?;
         }
-        tracing::debug!(bin_id, sku, delta, left, "Bin contents changed");
+        tracing::debug!(bin_id, %sku, delta, left, "Bin contents changed");
         Ok(())
     }
 }
@@ -240,13 +241,13 @@ mod tests {
         let mut bin = crate::model::tests::bin(10_000, 10_000);
         bin.used_volume_mm3 = 400;
         bin.used_weight_g = 40;
-        bin.skus = vec![7];
-        bin.contents.insert("7".into(), 4);
+        bin.skus = vec![Sku::example(7)];
+        bin.contents.insert(Sku::example(7).to_string(), 4);
         let stowed = Footprint {
             volume_mm3: 400,
             weight_g: 40,
         };
-        bin.space.insert("7".into(), stowed);
+        bin.space.insert(Sku::example(7).to_string(), stowed);
         // ...and the same in a bin from before footprints were recorded.
         let mut old = bin.clone();
         old.id = "OLD".into();
@@ -256,7 +257,7 @@ mod tests {
         handler
             .products
             .insert_one(ProductReplica {
-                sku: 7,
+                sku: Sku::example(7),
                 version: 2,
                 name: "Resized".into(),
                 dimensions: Dimensions {
@@ -278,7 +279,7 @@ mod tests {
             async move {
                 let mut uow = outbox.begin().await.unwrap();
                 handler
-                    .change_units(&mut uow, 7, bin_id, -units)
+                    .change_units(&mut uow, Sku::example(7), bin_id, -units)
                     .await
                     .unwrap();
                 uow.commit().await.unwrap();
@@ -302,14 +303,17 @@ mod tests {
             (after_one.used_volume_mm3, after_one.used_weight_g),
             (300, 30)
         );
-        assert_eq!(after_one.space["7"], stowed.share(3, 4));
+        assert_eq!(
+            after_one.space[Sku::example(7).as_str()],
+            stowed.share(3, 4)
+        );
         assert_eq!((after_all.used_volume_mm3, after_all.used_weight_g), (0, 0));
         assert!(after_all.space.is_empty() && after_all.contents.is_empty());
         assert!(after_all.skus.is_empty());
 
         assert_eq!(old_after_one.used_volume_mm3, 200);
         assert_eq!(
-            old_after_one.space["7"],
+            old_after_one.space[Sku::example(7).as_str()],
             Footprint {
                 volume_mm3: 200,
                 weight_g: 20

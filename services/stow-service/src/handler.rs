@@ -10,6 +10,7 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use common_events::problem_solve::{ProblemReported, ProblemResolved, ProblemSource, Resolution};
+use common_events::Sku;
 use common_events::{inbound::ItemsReceived, stow::ItemStowed, DomainEvent, EventEnvelope};
 use common_kafka::MessageHandler;
 use common_kafka::{KafkaError, KafkaResult};
@@ -34,7 +35,7 @@ pub enum StowError {
     Mongo(#[from] mongodb::error::Error),
     /// The catalog event for this SKU hasn't reached us yet. Worth retrying for a while.
     #[error("No product details for sku {0} yet")]
-    UnknownProduct(u64),
+    UnknownProduct(Sku),
 }
 
 impl StowError {
@@ -125,7 +126,7 @@ impl StowHandler {
         tote_id: &str,
         source: ToteSource,
         receipt_id: &str,
-        sku: u64,
+        sku: Sku,
         quantity: u32,
     ) -> Result<(), StowError> {
         let Some(mut uow) = self.outbox.begin_for_event(incoming).await? else {
@@ -170,7 +171,7 @@ impl StowHandler {
         tracing::info!(
             tote_id,
             receipt_id,
-            sku,
+            %sku,
             quantity,
             ?source,
             "Into a tote for stow"
@@ -196,7 +197,7 @@ impl StowHandler {
             let item = tote.items[index].clone();
             let product = self
                 .products
-                .find_one(doc! { "_id": item.sku as i64 })
+                .find_one(doc! { "_id": item.sku })
                 .session(uow.session())
                 .await?;
             // Without its catalog record there's no size or weight to choose a bin by. Rather
@@ -255,7 +256,7 @@ impl StowHandler {
             uow.publish(&event).await?;
             tracing::warn!(
                 tote_id = tote.tote_id,
-                sku = item.sku,
+                sku = %item.sku,
                 units,
                 reason = ?shortfall.reason,
                 "To Problem Solve: {}",
@@ -335,7 +336,7 @@ impl StowHandler {
         tracing::info!(
             tote_id = tote.tote_id,
             stower_id = tote.stower_id,
-            sku = suggestion.sku,
+            sku = %suggestion.sku,
             quantity,
             bin_id = suggestion.bin_id,
             "Stowed"
@@ -347,7 +348,7 @@ impl StowHandler {
 /// What an opening-stock request put away.
 #[derive(Debug, serde::Serialize)]
 pub struct OpeningStock {
-    pub sku: u64,
+    pub sku: Sku,
     pub placed: u32,
     pub bins: usize,
     /// Units that couldn't be placed because nothing has room (or nothing can take them).
@@ -361,12 +362,12 @@ impl StowHandler {
     pub async fn opening_stock(
         &self,
         uow: &mut UnitOfWork,
-        sku: u64,
+        sku: Sku,
         quantity: u32,
     ) -> Result<OpeningStock, StowError> {
         let product = self
             .products
-            .find_one(doc! { "_id": sku as i64 })
+            .find_one(doc! { "_id": sku })
             .session(uow.session())
             .await?
             .ok_or(StowError::UnknownProduct(sku))?;

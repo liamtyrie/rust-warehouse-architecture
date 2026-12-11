@@ -4,6 +4,7 @@
 //! ever take goes back to the supplier at once. Damaged stock goes back to the supplier, or is
 //! liquidated, donated or disposed of.
 
+use common_events::Sku;
 use std::collections::HashMap;
 
 use rand::RngExt;
@@ -17,7 +18,7 @@ use crate::sim::{setback, vary, Ctx, Reply, Role, Stats};
 struct Case {
     problem_id: String,
     reason: String,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
 }
 
@@ -37,7 +38,7 @@ pub async fn solver(ctx: Ctx, n: u32) {
     let me = Role::ProblemSolver.worker_id(n);
     let api = &ctx.config.apis.problem_solve;
     // When this person last sent each product back to stow for want of space.
-    let mut restowed: HashMap<u64, f64> = HashMap::new();
+    let mut restowed: HashMap<Sku, f64> = HashMap::new();
     while ctx.clock_in(Role::ProblemSolver, n).await {
         let cases: Vec<Case> = match ctx
             .api

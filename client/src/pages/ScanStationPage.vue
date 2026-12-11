@@ -32,7 +32,7 @@ import {
 const scanInput = ref<HTMLInputElement | null>(null)
 const scanText = ref('')
 const scanError = ref<string | null>(null)
-const sku = ref<number | null>(null)
+const sku = ref<string | null>(null)
 
 const product = useProduct(sku)
 const cases = useOpenCasesForSku(sku)
@@ -62,11 +62,11 @@ function scan(code: string) {
   scanText.value = ''
   scanError.value = null
   if (!text) return
-  if (!/^\d{1,19}$/.test(text)) {
+  if (!/^[0-9A-Z]{10}$/i.test(text)) {
     scanError.value = `“${text}” isn’t a product barcode`
     return
   }
-  const scanned = Number(text)
+  const scanned = text.toUpperCase()
   if (scanned === sku.value && selected.value) {
     // Same item scanned again: one more unit in hand.
     quantity.value = Math.min(quantity.value + 1, selected.value.quantity)
@@ -130,7 +130,7 @@ const resolve = useResolveCase()
 
 interface Done {
   at: string
-  sku: number
+  sku: string
   name: string
   quantity: number
   resolution: Resolution

@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 /// Units of a SKU have been put away into a storage bin and are now pickable.
 ///
@@ -10,7 +10,7 @@ use crate::{topics, DomainEvent};
 pub struct ItemStowed {
     pub stow_id: String,
     pub receipt_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub bin_id: String,
     pub stowed_at: DateTime<Utc>,

@@ -21,7 +21,10 @@ pub mod packing;
 pub mod picking;
 pub mod problem_solve;
 pub mod shipping;
+mod sku;
 pub mod stow;
+
+pub use sku::{InvalidSku, Sku};
 
 pub mod topics;
 

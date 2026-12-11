@@ -16,6 +16,7 @@
 //! touch the same `sku_stock` document, so one gets a write conflict and is retried: stock is
 //! never promised twice.
 
+use common_events::Sku;
 use std::collections::BTreeMap;
 
 use chrono::Utc;
@@ -63,7 +64,7 @@ pub struct Replacement {
     #[serde(rename = "_id")]
     pub replacement_id: String,
     pub order_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub status: RequestStatus,
     /// The bin the units were missing from.
@@ -91,7 +92,7 @@ pub enum AllocationError {
 
 /// One line per SKU, quantities summed.
 pub fn merge_lines(lines: &[OrderLine]) -> Vec<OrderLine> {
-    let mut merged: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut merged: BTreeMap<Sku, u32> = BTreeMap::new();
     for line in lines {
         *merged.entry(line.sku).or_default() += line.quantity;
     }
@@ -159,7 +160,7 @@ impl Allocator {
             // conflict and one is retried.
             self.sku_stock
                 .update_one(
-                    doc! { "_id": line.sku as i64 },
+                    doc! { "_id": line.sku },
                     doc! { "$inc": { "reserved": i64::from(line.quantity) } },
                 )
                 .session(&mut *session)
@@ -178,14 +179,14 @@ impl Allocator {
     async fn candidates(
         &self,
         session: &mut ClientSession,
-        sku: u64,
+        sku: Sku,
         exclude: &[String],
     ) -> Result<Vec<Candidate>, AllocationError> {
         let mut cursor = self
             .bin_stock
             .aggregate([
                 doc! { "$match": {
-                    "sku": sku as i64,
+                    "sku": sku,
                     "bin_id": { "$nin": exclude },
                     "holds": { "$not": { "$gt": 0 } },
                 } },
@@ -234,9 +235,29 @@ impl Allocator {
     }
 }
 
-/// How many backorders for a SKU are retried each time it's restocked. Oldest first; the rest
-/// wait for the next delivery.
-const RETRY_BATCH: i64 = 25;
+/// Backorders for a SKU are read this many at a time when it's restocked, oldest first, until
+/// the SKU's stock is all promised or everything waiting has been tried.
+const RETRY_PAGE: i64 = 25;
+
+/// At most this many waiting requests are tried per restock, to keep one transaction bounded.
+/// Anything past it is tried on the next restock of the SKU.
+const RETRY_LIMIT: usize = 500;
+
+/// The pending requests after `after` (a sort key and `_id`), oldest first.
+fn page_filter(base: Document, field: &str, after: Option<&(DateTime, String)>) -> Document {
+    let Some((at, id)) = after else {
+        return base;
+    };
+    let mut filter = base;
+    filter.insert(
+        "$or",
+        vec![
+            doc! { field: { "$gt": at } },
+            doc! { field: at, "_id": { "$gt": id } },
+        ],
+    );
+    filter
+}
 
 /// Allocation requests: new orders, and backorders waiting for stock.
 #[derive(Clone)]
@@ -334,7 +355,7 @@ impl Allocations {
     pub async fn retry_backorders<C>(
         &self,
         uow: &mut UnitOfWork,
-        sku: u64,
+        sku: Sku,
         cause: &EventEnvelope<C>,
     ) -> Result<Vec<String>, AllocationError> {
         let mut filled = self.retry_replacements(uow, sku, cause).await?;
@@ -345,52 +366,71 @@ impl Allocations {
     async fn retry_orders<C>(
         &self,
         uow: &mut UnitOfWork,
-        sku: u64,
+        sku: Sku,
         cause: &EventEnvelope<C>,
     ) -> Result<Vec<String>, AllocationError> {
-        let waiting: Vec<AllocationRequest> = self
-            .requests
-            .find(doc! { "status": to_bson(&RequestStatus::Pending)?, "lines.sku": sku as i64 })
-            .sort(doc! { "placed_at": 1 })
-            .limit(RETRY_BATCH)
-            .session(uow.session())
-            .await?
-            .stream(uow.session())
-            .try_collect()
-            .await?;
-
+        let base = doc! { "status": to_bson(&RequestStatus::Pending)?, "lines.sku": sku };
+        let mut after: Option<(DateTime, String)> = None;
+        let mut tried = 0;
         let mut allocated_orders = Vec::new();
-        for request in waiting {
-            let Outcome::Allocated(allocated) = self
-                .allocator
-                .try_allocate(uow.session(), &request.lines, &[])
-                .await?
-            else {
-                continue;
-            };
-            let now = Utc::now();
-            self.requests
-                .update_one(
-                    doc! { "_id": &request.order_id },
-                    doc! { "$set": {
-                        "status": to_bson(&RequestStatus::Allocated)?,
-                        "allocated_at": DateTime::from_millis(now.timestamp_millis()),
-                        "allocation": to_bson(&allocated)?,
-                    } },
-                )
+        'pages: while tried < RETRY_LIMIT {
+            let page: Vec<AllocationRequest> = self
+                .requests
+                .find(page_filter(base.clone(), "placed_at", after.as_ref()))
+                .sort(doc! { "placed_at": 1, "_id": 1 })
+                .limit(RETRY_PAGE)
                 .session(uow.session())
+                .await?
+                .stream(uow.session())
+                .try_collect()
                 .await?;
+            let Some(last) = page.last() else { break };
+            after = Some((last.placed_at, last.order_id.clone()));
+            let full_page = page.len() as i64 == RETRY_PAGE;
 
-            // Part of the order's story (its correlation id), caused by the restock.
-            let mut event = EventEnvelope::new(OrderAllocated {
-                order_id: request.order_id.clone(),
-                lines: allocated,
-                allocated_at: now,
-            });
-            event.correlation_id = request.correlation_id;
-            event.causation_id = Some(cause.event_id.clone());
-            uow.publish(&event).await?;
-            allocated_orders.push(request.order_id);
+            for request in page {
+                tried += 1;
+                let allocated = match self
+                    .allocator
+                    .try_allocate(uow.session(), &request.lines, &[])
+                    .await?
+                {
+                    Outcome::Allocated(allocated) => allocated,
+                    // None of this SKU left to promise: nothing further down can be filled.
+                    Outcome::Short(shortages)
+                        if shortages.iter().any(|s| s.sku == sku && s.available <= 0) =>
+                    {
+                        break 'pages;
+                    }
+                    Outcome::Short(_) => continue,
+                };
+                let now = Utc::now();
+                self.requests
+                    .update_one(
+                        doc! { "_id": &request.order_id },
+                        doc! { "$set": {
+                            "status": to_bson(&RequestStatus::Allocated)?,
+                            "allocated_at": DateTime::from_millis(now.timestamp_millis()),
+                            "allocation": to_bson(&allocated)?,
+                        } },
+                    )
+                    .session(uow.session())
+                    .await?;
+
+                // Part of the order's story (its correlation id), caused by the restock.
+                let mut event = EventEnvelope::new(OrderAllocated {
+                    order_id: request.order_id.clone(),
+                    lines: allocated,
+                    allocated_at: now,
+                });
+                event.correlation_id = request.correlation_id;
+                event.causation_id = Some(cause.event_id.clone());
+                uow.publish(&event).await?;
+                allocated_orders.push(request.order_id);
+            }
+            if !full_page {
+                break;
+            }
         }
         Ok(allocated_orders)
     }
@@ -425,7 +465,7 @@ impl Allocations {
         self.allocator
             .sku_stock
             .update_one(
-                doc! { "_id": short.sku as i64 },
+                doc! { "_id": short.sku },
                 doc! { "$inc": { "reserved": -missing } },
             )
             .session(uow.session())
@@ -457,6 +497,7 @@ impl Allocations {
 
     /// Try to reserve a replacement's units, updating `replacement` and publishing the outcome.
     /// A retry that still finds nothing publishes nothing (the order already knows it's waiting).
+    /// Returns the units available when it's short, `None` when it was allocated.
     async fn allocate_replacement<C>(
         &self,
         uow: &mut UnitOfWork,
@@ -464,7 +505,7 @@ impl Allocations {
         exclude: &[String],
         cause: &EventEnvelope<C>,
         first_attempt: bool,
-    ) -> Result<(), AllocationError> {
+    ) -> Result<Option<i64>, AllocationError> {
         let line = OrderLine {
             sku: replacement.sku,
             quantity: replacement.quantity,
@@ -474,6 +515,10 @@ impl Allocations {
             .try_allocate(uow.session(), &[line], exclude)
             .await?;
         let now = Utc::now();
+        let available = match &outcome {
+            Outcome::Allocated(_) => None,
+            Outcome::Short(shortages) => Some(shortages.first().map_or(0, |s| s.available)),
+        };
         match outcome {
             Outcome::Allocated(mut lines) => {
                 let bins = lines.pop().map(|l| l.bins).unwrap_or_default();
@@ -507,44 +552,61 @@ impl Allocations {
             }
             Outcome::Short(_) => {}
         }
-        Ok(())
+        Ok(available)
     }
 
     async fn retry_replacements<C>(
         &self,
         uow: &mut UnitOfWork,
-        sku: u64,
+        sku: Sku,
         cause: &EventEnvelope<C>,
     ) -> Result<Vec<String>, AllocationError> {
-        let waiting: Vec<Replacement> = self
-            .replacements
-            .find(doc! { "status": to_bson(&RequestStatus::Pending)?, "sku": sku as i64 })
-            .sort(doc! { "requested_at": 1 })
-            .limit(RETRY_BATCH)
-            .session(uow.session())
-            .await?
-            .stream(uow.session())
-            .try_collect()
-            .await?;
+        let base = doc! { "status": to_bson(&RequestStatus::Pending)?, "sku": sku };
+        let mut after: Option<(DateTime, String)> = None;
+        let mut tried = 0;
         let mut filled = Vec::new();
-        for mut replacement in waiting {
-            self.allocate_replacement(uow, &mut replacement, &[], cause, false)
-                .await?;
-            if replacement.status != RequestStatus::Allocated {
-                continue;
-            }
-            self.replacements
-                .update_one(
-                    doc! { "_id": &replacement.replacement_id },
-                    doc! { "$set": {
-                        "status": to_bson(&RequestStatus::Allocated)?,
-                        "allocated_at": replacement.allocated_at,
-                        "bins": to_bson(&replacement.bins)?,
-                    } },
-                )
+        'pages: while tried < RETRY_LIMIT {
+            let page: Vec<Replacement> = self
+                .replacements
+                .find(page_filter(base.clone(), "requested_at", after.as_ref()))
+                .sort(doc! { "requested_at": 1, "_id": 1 })
+                .limit(RETRY_PAGE)
                 .session(uow.session())
+                .await?
+                .stream(uow.session())
+                .try_collect()
                 .await?;
-            filled.push(replacement.order_id);
+            let Some(last) = page.last() else { break };
+            after = Some((last.requested_at, last.replacement_id.clone()));
+            let full_page = page.len() as i64 == RETRY_PAGE;
+
+            for mut replacement in page {
+                tried += 1;
+                match self
+                    .allocate_replacement(uow, &mut replacement, &[], cause, false)
+                    .await?
+                {
+                    None => {}
+                    // None of this SKU left: nothing further down can be filled.
+                    Some(available) if available <= 0 => break 'pages,
+                    Some(_) => continue,
+                }
+                self.replacements
+                    .update_one(
+                        doc! { "_id": &replacement.replacement_id },
+                        doc! { "$set": {
+                            "status": to_bson(&RequestStatus::Allocated)?,
+                            "allocated_at": replacement.allocated_at,
+                            "bins": to_bson(&replacement.bins)?,
+                        } },
+                    )
+                    .session(uow.session())
+                    .await?;
+                filled.push(replacement.order_id);
+            }
+            if !full_page {
+                break;
+            }
         }
         Ok(filled)
     }
@@ -558,19 +620,19 @@ mod tests {
     fn merges_duplicate_skus_and_drops_zero_lines() {
         let merged = merge_lines(&[
             OrderLine {
-                sku: 2,
+                sku: Sku::example(2),
                 quantity: 1,
             },
             OrderLine {
-                sku: 1,
+                sku: Sku::example(1),
                 quantity: 2,
             },
             OrderLine {
-                sku: 2,
+                sku: Sku::example(2),
                 quantity: 3,
             },
             OrderLine {
-                sku: 3,
+                sku: Sku::example(3),
                 quantity: 0,
             },
         ]);
@@ -578,14 +640,82 @@ mod tests {
             merged,
             vec![
                 OrderLine {
-                    sku: 1,
+                    sku: Sku::example(1),
                     quantity: 2
                 },
                 OrderLine {
-                    sku: 2,
+                    sku: Sku::example(2),
                     quantity: 4
                 },
             ]
         );
+    }
+
+    /// Needs MongoDB running as a replica set (`docker compose up`), for transactions. Uses a
+    /// database of its own and drops it. Run with `cargo test -p inventory-service -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs MongoDB"]
+    async fn a_restock_reaches_backorders_past_the_first_page() {
+        let name = format!(
+            "warehouse_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap()
+        );
+        let db = common_outbox::connect(&name).await.unwrap();
+        let sku = Sku::example(42);
+        let start = Utc::now().timestamp_millis() - 3_600_000;
+        let request = |n: i64, quantity: u32| AllocationRequest {
+            order_id: format!("order-{n:02}"),
+            status: RequestStatus::Pending,
+            lines: vec![OrderLine { sku, quantity }],
+            placed_at: DateTime::from_millis(start + n * 1_000),
+            correlation_id: format!("order-{n:02}"),
+            allocated_at: None,
+            allocation: None,
+        };
+        // More orders than one page wants 2 units each; the newest wants 1.
+        let mut waiting: Vec<_> = (0..RETRY_PAGE + 5).map(|n| request(n, 2)).collect();
+        waiting.push(request(RETRY_PAGE + 5, 1));
+        db.collection::<AllocationRequest>("allocations")
+            .insert_many(&waiting)
+            .await
+            .unwrap();
+        // One unit arrives.
+        db.collection::<Document>("bin_stock")
+            .insert_one(
+                doc! { "_id": crate::model::BinStock::key(sku, "B1"), "sku": Sku::example(42), "bin_id": "B1", "on_hand": 1_i64 },
+            )
+            .await
+            .unwrap();
+        db.collection::<Document>("sku_stock")
+            .insert_one(doc! { "_id": Sku::example(42), "on_hand": 1_i64, "reserved": 0_i64 })
+            .await
+            .unwrap();
+
+        let outbox = common_outbox::Outbox::new(db.clone());
+        let allocations = Allocations::new(&db);
+        let cause = EventEnvelope::new(OrderAllocated {
+            order_id: "restock".into(),
+            lines: vec![],
+            allocated_at: Utc::now(),
+        });
+        let mut uow = outbox.begin().await.unwrap();
+        let filled = allocations
+            .retry_backorders(&mut uow, sku, &cause)
+            .await
+            .unwrap();
+        uow.commit().await.unwrap();
+        let reserved = db
+            .collection::<Document>("sku_stock")
+            .find_one(doc! { "_id": Sku::example(42) })
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i64("reserved")
+            .unwrap();
+        db.drop().await.unwrap();
+
+        let newest = format!("order-{:02}", RETRY_PAGE + 5);
+        assert_eq!(filled, vec![newest]);
+        assert_eq!(reserved, 1);
     }
 }

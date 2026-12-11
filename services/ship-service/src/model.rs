@@ -1,5 +1,6 @@
 use common_events::orders::{Address, DeliveryService, LineServices};
 use common_events::packing::Carrier;
+use common_events::Sku;
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
@@ -75,7 +76,7 @@ pub struct LoadedPackage {
     pub departed_at: Option<DateTime>,
     /// The products in it.
     #[serde(default)]
-    pub skus: Vec<u64>,
+    pub skus: Vec<Sku>,
     /// What the two-person crew is to do on delivery, as the customer chose at checkout.
     #[serde(default)]
     pub services: Vec<DeliveryService>,
@@ -95,7 +96,7 @@ pub struct OrderServices {
 
 impl OrderServices {
     /// The services for a package holding these products.
-    pub fn for_skus(&self, skus: &[u64]) -> Vec<DeliveryService> {
+    pub fn for_skus(&self, skus: &[Sku]) -> Vec<DeliveryService> {
         let mut services: Vec<DeliveryService> = self
             .lines
             .iter()

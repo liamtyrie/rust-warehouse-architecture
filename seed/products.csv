@@ -1,217 +1,304 @@
-sku,name,length_mm,width_mm,height_mm,weight_g,temperature,hazmat_class,fragile,category
-6101587042,Non-Stick Frying Pan,156,289,95,801,ambient,,true,
-1073977692,Chef's Knife,323,289,129,478,ambient,,true,
-5154125648,Paperback Novel,193,134,26,766,ambient,,false,
-8955545927,Wireless Earbuds,133,88,58,384,ambient,UN3481,false,
-2167911834,Flat-Pack Bookcase,1332,574,292,14094,ambient,,false,
-3773287183,Office Chair,1004,447,344,12169,ambient,,false,
-8360256614,Wireless Earbuds,113,65,76,570,ambient,UN3481,false,
-2851300460,Glass Storage Jars,170,241,97,1998,ambient,,false,
-4113896170,Glass Storage Jars,161,269,89,1883,ambient,,false,
-7037370914,Plush Bear,225,247,85,1128,ambient,,false,
-8997742505,Phone Case,116,102,18,209,ambient,,false,
-8812045501,Double Wardrobe (flat-pack),2010,610,180,92000,ambient,,false,furniture
-6683935026,Charging Adapter,158,106,17,71,ambient,,false,
-5214744469,Office Chair,1232,428,267,10051,ambient,,false,
-7072616525,Desk Organiser,354,345,180,2541,ambient,,false,
-4841146111,USB-C Cable 1m,148,69,18,65,ambient,,false,
-5125897683,Smart Watch,113,134,57,697,ambient,UN3481,false,
-1786003751,Building Bricks Set,330,276,61,296,ambient,,false,
-8255221951,Board Game,374,258,58,988,ambient,,false,
-7786910786,Dry Shampoo 200ml,58,50,164,424,ambient,UN1950,false,
-1086196261,Charging Adapter,104,78,23,70,ambient,,false,
-2306734930,Office Chair,1412,491,409,12486,ambient,,false,
-5845874541,Garden Bench,1056,591,232,26674,ambient,,false,
-3495372173,Glass Storage Jars,154,128,106,2099,ambient,,true,
-9593346572,Wool Socks 3-Pack,312,222,25,167,ambient,,false,
-8812045502,King Size Bed Frame,2150,420,160,58000,ambient,,false,furniture
-6547159517,Plush Bear,232,271,120,538,ambient,,false,
-3091785479,Wool Socks 3-Pack,227,219,32,399,ambient,,false,
-3804575606,Phone Case,146,117,26,145,ambient,,false,
-8163309188,Hardback Cookbook,201,121,28,717,ambient,,false,
-6301568358,Bedding Set King,318,381,261,1282,ambient,,true,
-2864082185,Bedding Set King,520,284,118,5011,ambient,,true,
-5942859575,Fridge Freezer,595,650,1850,72000,ambient,,false,large_appliance
-6904986803,Chef's Knife,204,238,76,1781,ambient,,true,
-5012057464,Chef's Knife,254,148,72,498,ambient,,true,
-1314150891,Cotton T-Shirt,259,243,23,180,ambient,,false,
-2270204117,Bedding Set King,504,420,127,2836,ambient,,true,
-9945972792,Dry Shampoo 200ml,54,63,173,292,ambient,UN1950,false,
-6685660426,Notebook A5,208,155,13,201,ambient,,false,
-8812045503,Double Mattress,1900,1370,280,31000,ambient,,false,furniture
-7300683102,Desk Organiser,537,392,160,2162,ambient,,false,
-3261321268,Garden Bench,1310,430,234,21418,ambient,,false,
-6574601889,Board Game,400,266,86,1066,ambient,,false,
-7045750864,Plush Bear,255,164,119,324,ambient,,false,
-5875437455,Cotton T-Shirt,264,217,30,138,ambient,,false,
-4248581462,Non-Stick Frying Pan,302,117,146,2065,ambient,,true,
-4391753106,Wireless Earbuds,111,134,68,140,ambient,UN3481,false,
-8168718379,Bluetooth Speaker,152,126,50,367,ambient,UN3481,false,
-3795742288,Washing Machine,600,600,850,70000,ambient,,false,large_appliance
-6345178012,Office Chair,1144,535,352,13288,ambient,,false,
-6593277914,Table Lamp,302,317,259,5412,ambient,,true,
-7724145434,Cotton T-Shirt,264,183,28,437,ambient,,false,
-2668091846,Plush Bear,272,190,106,1312,ambient,,false,
-8812045504,King Size Mattress,2000,1520,300,38000,ambient,,false,furniture
-8957829793,Ceramic Mug Set,320,241,98,1658,ambient,,false,
-2854527430,Jigsaw Puzzle 1000pc,267,179,63,1333,ambient,,false,
-9088664788,Smart Watch,106,103,43,370,ambient,UN3481,false,
-3175582352,Paperback Novel,185,160,23,433,ambient,,false,
-4060577513,Patio Heater,1168,482,376,27077,ambient,,false,
-7504026618,Table Lamp,319,376,138,5269,ambient,,false,
-5495366989,Wireless Earbuds,150,78,57,230,ambient,UN3481,false,
-3963158668,Hardback Cookbook,237,142,16,848,ambient,,false,
-1259844413,Bedding Set King,499,343,204,5884,ambient,,false,
-4335203495,Jigsaw Puzzle 1000pc,241,195,102,250,ambient,,false,
-3301595691,Dishwasher,600,600,850,45000,ambient,,false,large_appliance
-2655448152,USB-C Cable 1m,190,119,23,235,ambient,,false,
-5544728025,Hardback Cookbook,204,122,37,631,ambient,,false,
-8812045505,3-Seater Sofa,2080,920,860,68000,ambient,,false,furniture
-8305293417,Ceramic Mug Set,239,178,89,756,ambient,,false,
-9439305101,Glass Storage Jars,234,171,68,1883,ambient,,true,
-5681779951,Power Bank 10000mAh,131,146,83,649,ambient,UN3481,false,
-3708491354,Children's Picture Book,236,136,15,744,ambient,,false,
-2513285943,Cotton T-Shirt,244,243,40,526,ambient,,false,
-5445227251,Jigsaw Puzzle 1000pc,265,161,105,203,ambient,,false,
-3996133386,Notebook A5,240,162,39,488,ambient,,false,
-7300179669,Travel Guide,226,139,26,466,ambient,,false,
-5837749975,Patio Heater,1467,465,248,22777,ambient,,false,
-3038015877,Garden Bench,1482,554,357,26954,ambient,,false,
-6539651845,Wool Socks 3-Pack,255,250,57,409,ambient,,false,
-9156245420,USB-C Cable 1m,117,92,25,233,ambient,,false,
-3179419893,Tumble Dryer,600,600,850,38000,ambient,,false,large_appliance
-8812045506,Corner Sofa,2350,1000,900,96000,ambient,,false,furniture
-5896635601,Bathroom Scales,431,369,262,5872,ambient,,true,
-5974233532,Jigsaw Puzzle 1000pc,372,229,78,607,ambient,,false,
-2978885943,Phone Case,150,99,37,226,ambient,,false,
-5688360364,Smart Watch,104,149,54,606,ambient,UN3481,false,
-7710035872,Bedding Set King,528,392,127,4282,ambient,,true,
-9124260297,Ceramic Mug Set,162,242,91,2178,ambient,,true,
-8073712355,Glass Storage Jars,320,235,131,1519,ambient,,false,
-1365444269,Chef's Knife,306,284,124,1173,ambient,,false,
-1666178522,Wool Socks 3-Pack,257,183,35,363,ambient,,false,
-4773067640,Bathroom Scales,412,219,173,2720,ambient,,false,
-1535538129,Smart Watch,90,77,39,336,ambient,UN3481,false,
-3661240974,Car Phone Mount,98,86,23,114,ambient,,false,
-4536625889,Table Lamp,352,413,207,3990,ambient,,false,
-8812045507,Dining Table and 4 Chairs,1650,950,250,62000,ambient,,false,furniture
-7053039601,Chef's Knife,272,101,105,911,ambient,,false,
-1161042648,Electric Cooker,600,600,900,52000,ambient,,false,large_appliance
-6460278803,Non-Stick Frying Pan,287,291,129,1938,ambient,,true,
-9532624284,Plush Bear,311,274,53,996,ambient,,false,
-4114153336,Cotton T-Shirt,292,171,49,210,ambient,,false,
-8211546866,Chef's Knife,171,264,114,577,ambient,,true,
-7607789033,Screen Protector,138,80,16,146,ambient,,false,
-1924711375,Dry Shampoo 200ml,58,63,182,191,ambient,UN1950,false,
-9031989572,Table Lamp,543,289,157,1362,ambient,,false,
-3518909585,Flat-Pack Bookcase,1104,410,468,13993,ambient,,false,
-1644812353,Charging Adapter,104,96,40,85,ambient,,false,
-8309766786,Building Bricks Set,242,179,70,837,ambient,,false,
-4086708450,Bedding Set King,447,373,196,4049,ambient,,true,
-8812045508,Chest of Drawers,1150,520,220,44000,ambient,,false,furniture
-4304691032,Building Bricks Set,226,227,65,1359,ambient,,false,
-8279140607,Deodorant Spray 150ml,61,52,214,324,ambient,UN1950,false,
-6001261154,Spray Paint 400ml,53,63,196,385,ambient,UN1950,false,
-8497791538,Patio Heater,1434,538,465,26634,ambient,,false,
-8245200733,Patio Heater,1230,525,194,18139,ambient,,false,
-5543715963,Glass Storage Jars,295,256,145,1076,ambient,,true,
-5309547026,Plush Bear,246,274,77,926,ambient,,false,
-5984538459,Table Lamp,442,202,232,2365,ambient,,true,
-7157461338,American Fridge Freezer,910,730,1780,112000,ambient,,false,large_appliance
-4228689799,Wool Socks 3-Pack,262,221,35,567,ambient,,false,
-7867678180,Hardback Cookbook,185,138,17,564,ambient,,false,
-3959853444,Power Bank 10000mAh,127,120,65,643,ambient,UN3481,false,
-2000281966,Office Chair,1260,632,288,19047,ambient,,false,
-8812045509,TV Stand Sideboard,1700,480,200,39000,ambient,,false,furniture
-8664558821,Flat-Pack Bookcase,1223,461,424,15066,ambient,,false,
-8713862483,Glass Storage Jars,220,285,135,1856,ambient,,false,
-5684179141,Running Shorts,237,179,43,263,ambient,,false,
-8822604700,Plush Bear,270,161,56,1333,ambient,,false,
-7266924922,Plush Bear,363,275,63,225,ambient,,false,
-2435251480,Dry Shampoo 200ml,60,55,156,279,ambient,UN1950,false,
-2210061786,Paperback Novel,205,151,12,740,ambient,,false,
-2004715847,Patio Heater,987,527,210,27286,ambient,,false,
-6560378448,Office Chair,1435,594,380,23507,ambient,,false,
-4195415770,Ceramic Mug Set,228,245,139,423,ambient,,false,
-5739735069,Hoodie,280,177,36,163,ambient,,false,
-3382338347,Chef's Knife,190,100,112,1222,ambient,,true,
-3851451028,Jigsaw Puzzle 1000pc,273,222,108,345,ambient,,false,
-3276988872,Bluetooth Speaker,164,85,57,217,ambient,UN3481,false,
-3375776753,USB-C Cable 1m,195,69,12,45,ambient,,false,
-1300026767,Chest Freezer,950,560,850,38000,ambient,,false,large_appliance
-4780927494,Patio Heater,1349,463,389,18964,ambient,,false,
-6011580414,Chef's Knife,262,120,136,381,ambient,,false,
-1833591943,Wireless Earbuds,112,63,35,334,ambient,UN3481,false,
-3308302718,USB-C Cable 1m,195,77,28,40,ambient,,false,
-4021805887,Wool Socks 3-Pack,317,185,31,526,ambient,,false,
-2792384548,Cotton T-Shirt,244,202,41,408,ambient,,false,
-6128297094,Charging Adapter,142,104,25,103,ambient,,false,
-6086250338,Power Bank 10000mAh,84,118,35,422,ambient,UN3481,false,
-6361501812,Chef's Knife,281,100,144,2080,ambient,,true,
-5811829480,Patio Heater,1430,585,468,25334,ambient,,false,
-1442472536,Wool Socks 3-Pack,234,220,28,374,ambient,,false,
-6726356276,Non-Stick Frying Pan,181,107,140,1546,ambient,,false,
-4198234228,Table Lamp,441,203,241,4142,ambient,,true,
-8716135468,Non-Stick Frying Pan,268,130,142,2004,ambient,,true,
-8834036995,Charging Adapter,155,105,18,136,ambient,,false,
-4310928277,USB-C Cable 1m,148,95,14,128,ambient,,false,
-4001932210,Office Chair,971,541,362,20137,ambient,,false,
-4049999556,Flat-Pack Bookcase,1205,700,446,25044,ambient,,false,
-5834195873,Chef's Knife,238,185,130,1862,ambient,,true,
-7256460196,Board Game,248,211,99,678,ambient,,false,
-7218099384,Wool Socks 3-Pack,290,198,44,235,ambient,,false,
-6128481324,Building Bricks Set,328,234,62,1101,ambient,,false,
-4562311924,Deodorant Spray 150ml,50,54,202,229,ambient,UN1950,false,
-3246421629,Phone Case,133,99,32,131,ambient,,false,
-4265886113,Ceramic Mug Set,231,260,122,2086,ambient,,false,
-7816231383,Garden Bench,1194,516,196,23220,ambient,,false,
-7111843429,Screen Protector,102,88,15,207,ambient,,false,
-6657955799,Children's Picture Book,200,170,11,450,ambient,,false,
-4675791305,Jigsaw Puzzle 1000pc,262,285,102,1359,ambient,,false,
-7121255532,Non-Stick Frying Pan,306,197,139,1699,ambient,,true,
-1235522897,Smart Watch,98,89,59,360,ambient,UN3481,false,
-3947468155,Notebook A5,237,149,38,444,ambient,,false,
-2497654495,Chef's Knife,238,250,98,1608,ambient,,false,
-8170151318,Chef's Knife,227,150,109,2047,ambient,,true,
-5097365721,Glass Storage Jars,296,191,133,905,ambient,,true,
-1200191777,Phone Case,140,77,10,174,ambient,,false,
-4759388855,Hoodie,306,186,34,440,ambient,,false,
-8226194723,Table Lamp,473,393,268,1920,ambient,,false,
-2977983851,Notebook A5,199,170,24,184,ambient,,false,
-4476625678,Charging Adapter,101,118,19,113,ambient,,false,
-9265415320,Office Chair,1452,587,421,25442,ambient,,false,
-3458985168,Patio Heater,1393,551,323,12773,ambient,,false,
-5546839786,Cotton T-Shirt,296,178,45,454,ambient,,false,
-7915176566,Children's Picture Book,196,154,13,615,ambient,,false,
-4205623533,Table Lamp,449,297,263,3843,ambient,,false,
-6671997420,Hoodie,203,229,55,415,ambient,,false,
-4325819700,Deodorant Spray 150ml,59,63,164,221,ambient,UN1950,false,
-8008649367,Car Phone Mount,153,67,13,90,ambient,,false,
-8198723963,Chef's Knife,244,271,149,1406,ambient,,false,
-2016321705,Patio Heater,1324,450,400,29173,ambient,,false,
-6350823481,Board Game,208,244,77,1108,ambient,,false,
-6386035533,Building Bricks Set,225,244,119,934,ambient,,false,
-7210848274,Building Bricks Set,231,266,61,634,ambient,,false,
-7313291526,Table Lamp,362,232,244,2481,ambient,,false,
-1983320868,Power Bank 10000mAh,106,135,43,338,ambient,UN3481,false,
-4378964631,Bluetooth Speaker,80,95,84,248,ambient,UN3481,false,
-3545197891,Office Chair,1012,413,217,9486,ambient,,false,
-2748853033,Garden Bench,1231,408,239,17695,ambient,,false,
-3045610989,Chef's Knife,284,129,68,1275,ambient,,false,
-4213738634,Bluetooth Speaker,155,73,58,615,ambient,UN3481,false,
-1197185527,Glass Storage Jars,336,300,144,1367,ambient,,true,
-9290370816,Ceramic Mug Set,165,222,111,1173,ambient,,true,
-3187997451,Deodorant Spray 150ml,52,52,191,225,ambient,UN1950,false,
-8278332962,Smart Watch,161,134,65,432,ambient,UN3481,false,
-3140991973,Garden Bench,1364,658,459,23096,ambient,,false,
-9551930040,Bedding Set King,518,367,266,5316,ambient,,false,
-4024293977,Wool Socks 3-Pack,252,193,49,488,ambient,,false,
-7084730132,Jigsaw Puzzle 1000pc,309,230,82,966,ambient,,false,
-3400023159,Wool Socks 3-Pack,208,161,25,175,ambient,,false,
-3966209325,Car Phone Mount,193,68,27,45,ambient,,false,
-8148952034,Power Bank 10000mAh,122,145,37,520,ambient,UN3481,false,
-2348926168,Glass Storage Jars,334,113,96,1529,ambient,,true,
-3124326838,Office Chair,1058,646,264,12546,ambient,,false,
-9028280484,Building Bricks Set,229,221,78,1078,ambient,,false,
-3416843131,USB-C Cable 1m,196,104,18,37,ambient,,false,
-6817907167,Jigsaw Puzzle 1000pc,286,239,50,571,ambient,,false,
+sku,brand,model,variant,ean,name,length_mm,width_mm,height_mm,weight_g,temperature,hazmat_class,fragile,category
+B0E4ADGGE5,Amazon,Fire TV Stick 4K,Black,2464410975286,Amazon Fire TV Stick 4K Black,125,95,45,190,ambient,,false,smart_home
+B0XVNXTZ35,Anker,PowerLine III USB-C to USB-C Cable,1.8m Black,2608677493231,Anker PowerLine III USB-C to USB-C Cable 1.8m Black,160,90,25,80,ambient,,false,accessories
+B0524250QS,Amazon,Echo Dot 5th Gen,Charcoal,2557290184920,Amazon Echo Dot 5th Gen Charcoal,110,110,105,380,ambient,,false,smart_home
+B0G7M98XSP,Apple,USB-C Charge Cable 240W,2m White,2786114226625,Apple USB-C Charge Cable 240W 2m White,115,115,20,90,ambient,,false,accessories
+B0VWZBBR81,Apple,AirPods 4,Active Noise Cancellation,2977643403414,Apple AirPods 4 Active Noise Cancellation,105,105,40,190,ambient,,false,audio
+B0UY3YSW4I,Apple,20W USB-C Power Adapter,White,2707707473066,Apple 20W USB-C Power Adapter White,90,60,40,90,ambient,,false,accessories
+B0UGMDQVCU,SanDisk,Extreme microSDXC,128GB,2292467211923,SanDisk Extreme microSDXC 128GB,100,65,12,20,ambient,,false,computing
+B0CGFMUSBU,Spigen,Ultra Hybrid MagFit iPhone 17 Case,Clear,2095851730044,Spigen Ultra Hybrid MagFit iPhone 17 Case Clear,200,105,20,60,ambient,,false,accessories
+B0PZLYC8BV,ESR,Tempered Glass Screen Protector iPhone 17 Pro,3 Pack,2670282850471,ESR Tempered Glass Screen Protector iPhone 17 Pro 3 Pack,190,100,15,110,ambient,,true,accessories
+B0K42PR8QL,Apple,AirTag,4 Pack,2452550786305,Apple AirTag 4 Pack,130,130,40,160,ambient,,false,accessories
+B0GZZLT4UI,Anker,Nano Charger 30W,White,2050375889883,Anker Nano Charger 30W White,80,60,40,70,ambient,,false,accessories
+B06R299GNS,Amazon,Fire TV Stick HD,Black,2492353989510,Amazon Fire TV Stick HD Black,125,95,45,170,ambient,,false,smart_home
+B0NWPVCSD1,Apple,AirPods Pro 3,USB-C,2731198774418,Apple AirPods Pro 3 USB-C,105,105,45,230,ambient,,false,audio
+B0N8GRBFYL,Apple,iPhone 17,256GB Black,2926441806187,Apple iPhone 17 256GB Black,165,85,40,350,ambient,,true,phones
+B0TH31Y5F4,Samsung,25W Super Fast Charger,Black,2842066100694,Samsung 25W Super Fast Charger Black,95,60,35,80,ambient,,false,accessories
+B0V8MCV76E,Anker,Nano Power Bank 10000mAh,Black,2250839011182,Anker Nano Power Bank 10000mAh Black,120,80,40,260,ambient,UN3480,false,accessories
+B0WV2SHIQP,SanDisk,Ultra microSDXC,256GB,2979891480506,SanDisk Ultra microSDXC 256GB,100,65,12,20,ambient,,false,computing
+B07LP2UVK9,Amazon,Echo Pop,Charcoal,2636696649605,Amazon Echo Pop Charcoal,110,110,100,300,ambient,,false,smart_home
+B0LX3T1HXL,Spigen,Tough Armor Galaxy S25 Ultra Case,Black,2361331315088,Spigen Tough Armor Galaxy S25 Ultra Case Black,210,110,25,90,ambient,,false,accessories
+B0BZ9ZD6TA,Samsung,Galaxy A16 5G,128GB Black,2059067319936,Samsung Galaxy A16 5G 128GB Black,175,90,35,380,ambient,,true,phones
+B0PFO2YZJU,Apple,iPhone 17 Pro,256GB Cosmic Orange,2788724461540,Apple iPhone 17 Pro 256GB Cosmic Orange,165,85,40,380,ambient,,true,phones
+B0LVQP84NG,Logitech,M185 Wireless Mouse,Grey,2919763747290,Logitech M185 Wireless Mouse Grey,150,110,50,120,ambient,,false,computing
+B0AD4N7V7W,Ugreen,USB-C to Lightning Cable,1m White,2787753642180,Ugreen USB-C to Lightning Cable 1m White,150,90,20,60,ambient,,false,accessories
+B0Z9I19QHJ,Amazon,Kindle Paperwhite,16GB Black,2744670813635,Amazon Kindle Paperwhite 16GB Black,200,150,35,400,ambient,,true,tablets
+B0WB3JPGQD,JBL,Tune 520BT,Black,2173452292021,JBL Tune 520BT Black,210,190,70,350,ambient,,false,audio
+B05593VPCI,Amazon,Echo Show 5 3rd Gen,Charcoal,2036222767566,Amazon Echo Show 5 3rd Gen Charcoal,180,140,120,750,ambient,,true,smart_home
+B06V4ML6V4,Apple,iPhone 16,128GB Black,2011626031574,Apple iPhone 16 128GB Black,165,85,40,340,ambient,,true,phones
+B05JZM7OLY,Samsung,Galaxy S25,128GB Navy,2263122860060,Samsung Galaxy S25 128GB Navy,170,90,40,360,ambient,,true,phones
+B0WISCU96M,Belkin,BoostCharge Pro 3-in-1 Qi2 Charging Stand,White,2197750314773,Belkin BoostCharge Pro 3-in-1 Qi2 Charging Stand White,200,170,80,850,ambient,,false,accessories
+B0UGA6YATU,Sony,WH-1000XM6,Black,2541006221658,Sony WH-1000XM6 Black,270,220,85,900,ambient,,false,audio
+B0HXT34XOL,Apple,iPhone 17 Pro Max,256GB Deep Blue,2696315054289,Apple iPhone 17 Pro Max 256GB Deep Blue,175,90,40,420,ambient,,true,phones
+B0MBD7EZ25,Ring,Battery Video Doorbell,Satin Nickel,2624159286153,Ring Battery Video Doorbell Satin Nickel,170,130,80,550,ambient,,false,smart_home
+B04F55481L,Anker,Zolo Power Bank 20000mAh,Black,2928277735723,Anker Zolo Power Bank 20000mAh Black,155,95,45,450,ambient,UN3480,false,accessories
+B0MQRUXIUX,SanDisk,Ultra Flair USB 3.0 Flash Drive,128GB,2599549913301,SanDisk Ultra Flair USB 3.0 Flash Drive 128GB,130,70,15,25,ambient,,false,computing
+B093IEMSHM,Google,Pixel 9a,128GB Obsidian,2995037447837,Google Pixel 9a 128GB Obsidian,170,90,40,350,ambient,,true,phones
+B003Y49K92,Nintendo,Switch 2,Mario Kart World Bundle,2921486260628,Nintendo Switch 2 Mario Kart World Bundle,340,200,110,2100,ambient,,true,gaming
+B0CFNNF9ZS,Samsung,Galaxy Buds3 FE,Black,2616957895002,Samsung Galaxy Buds3 FE Black,110,110,45,180,ambient,,false,audio
+B0XJOSXAEN,Apple,Watch Series 11,42mm Jet Black Aluminium,2723557141955,Apple Watch Series 11 42mm Jet Black Aluminium,130,130,60,450,ambient,,true,wearables
+B0NTOQLR1O,Amazon,Kindle,16GB Black,2230086035421,Amazon Kindle 16GB Black,190,130,30,330,ambient,,true,tablets
+B0H0TTEBG7,Ugreen,Nexode 65W GaN Charger,Grey,2484219905024,Ugreen Nexode 65W GaN Charger Grey,100,80,45,200,ambient,,false,accessories
+B0AM3D2B54,Apple,iPad A16,128GB Blue,2618802033027,Apple iPad A16 128GB Blue,260,195,45,750,ambient,,true,tablets
+B048H5N4L9,Apple,iPhone 17,256GB Lavender,2980660798463,Apple iPhone 17 256GB Lavender,165,85,40,350,ambient,,true,phones
+B0IXD2ZZUX,Samsung,Galaxy S25 Ultra,256GB Titanium Silverblue,2875104115473,Samsung Galaxy S25 Ultra 256GB Titanium Silverblue,180,95,45,420,ambient,,true,phones
+B0O4NE6BS8,Logitech,MX Master 3S,Graphite,2048279456959,Logitech MX Master 3S Graphite,165,125,65,320,ambient,,false,computing
+B0ITOTCNEN,Crucial,P3 Plus NVMe SSD,1TB,2327364500150,Crucial P3 Plus NVMe SSD 1TB,150,90,20,80,ambient,,false,computing
+B0VHEFGB9A,TP-Link,Tapo P100 Smart Plug,4 Pack,2099468549716,TP-Link Tapo P100 Smart Plug 4 Pack,220,160,80,420,ambient,,false,smart_home
+B0C6PIJPFS,Apple,iPhone 16e,128GB Black,2403424458446,Apple iPhone 16e 128GB Black,165,85,40,330,ambient,,true,phones
+B0WV9ISJ9B,Philips Hue,White and Colour Ambiance E27 Bulb,2 Pack,2471082362597,Philips Hue White and Colour Ambiance E27 Bulb 2 Pack,190,130,70,300,ambient,,true,smart_home
+B0DKSV54A8,Fitbit,Charge 6,Obsidian,2381130109145,Fitbit Charge 6 Obsidian,140,90,55,200,ambient,,true,wearables
+B0ZP9H321T,Sony,DualSense Wireless Controller,White,2420673772130,Sony DualSense Wireless Controller White,200,160,80,550,ambient,,false,gaming
+B0R76HI5UO,Ninja,Double Stack XL Air Fryer SL400UK,Black,2122128698155,Ninja Double Stack XL Air Fryer SL400UK Black,420,360,380,9500,ambient,,false,small_appliance
+B00L3ZJOSU,Apple,MagSafe Charger,1m 25W,2944995156732,Apple MagSafe Charger 1m 25W,110,110,25,100,ambient,,false,accessories
+B0CP156ZBN,Spigen,EZ Fit Glass iPhone 17 Pro Max,2 Pack,2774932112954,Spigen EZ Fit Glass iPhone 17 Pro Max 2 Pack,200,110,25,150,ambient,,true,accessories
+B0PJHJG3OG,Samsung,Galaxy A56 5G,128GB Awesome Graphite,2038532415946,Samsung Galaxy A56 5G 128GB Awesome Graphite,175,90,40,380,ambient,,true,phones
+B0XSQ4A95D,Anker,Soundcore Space One,Black,2275955768949,Anker Soundcore Space One Black,240,200,90,600,ambient,,false,audio
+B0S29YOZH2,Amazon,Fire TV Stick 4K Max,Black,2533672105028,Amazon Fire TV Stick 4K Max Black,125,95,45,200,ambient,,false,smart_home
+B0HMO33S14,Xiaomi,Redmi Note 14 Pro 5G,256GB Midnight Black,2452601412559,Xiaomi Redmi Note 14 Pro 5G 256GB Midnight Black,180,90,50,420,ambient,,true,phones
+B01TUXNIVI,Samsung,EVO Select microSDXC,512GB,2055989947042,Samsung EVO Select microSDXC 512GB,100,65,12,20,ambient,,false,computing
+B0QI5ISF0O,Google,Pixel 10,128GB Obsidian,2477023933833,Google Pixel 10 128GB Obsidian,170,90,40,360,ambient,,true,phones
+B02S0AJ5LU,Belkin,BoostCharge USB-C to USB-C Cable,2m White,2914068587626,Belkin BoostCharge USB-C to USB-C Cable 2m White,170,100,25,90,ambient,,false,accessories
+B09OPK7NU2,Logitech,K120 Keyboard,UK Layout,2123814408751,Logitech K120 Keyboard UK Layout,470,170,35,600,ambient,,false,computing
+B083Z1B7FQ,JBL,Flip 7,Black,2507633436193,JBL Flip 7 Black,220,110,95,750,ambient,,false,audio
+B0490JT7NU,Apple,Pencil Pro,White,2545474747757,Apple Pencil Pro White,210,60,30,90,ambient,,false,accessories
+B0YCDQYA3I,Samsung,Galaxy Tab A9+,64GB Graphite,2328717000242,Samsung Galaxy Tab A9+ 64GB Graphite,300,200,45,800,ambient,,true,tablets
+B05MXCB8JQ,Garmin,Forerunner 165,Black,2175856843373,Garmin Forerunner 165 Black,160,90,90,300,ambient,,true,wearables
+B0UCQQ66XD,Nintendo,Mario Kart World,Switch 2,2725855433558,Nintendo Mario Kart World Switch 2,170,105,15,60,ambient,,false,gaming
+B0Z7TWQ7FV,Sony,PlayStation 5 Digital Edition,1TB Slim,2605882472006,Sony PlayStation 5 Digital Edition 1TB Slim,480,395,125,4500,ambient,,false,gaming
+B0QLOQ61EG,Apple,iPhone 16,128GB Ultramarine,2810325173086,Apple iPhone 16 128GB Ultramarine,165,85,40,340,ambient,,true,phones
+B0MTPQZFZZ,Amazon,Echo Show 8 3rd Gen,Charcoal,2738382452725,Amazon Echo Show 8 3rd Gen Charcoal,245,170,145,1300,ambient,,true,smart_home
+B02OM41KJ2,Anker,737 Power Bank PowerCore 24K,Black,2736962325995,Anker 737 Power Bank PowerCore 24K Black,175,90,65,720,ambient,UN3480,false,accessories
+B0EM1GSVCQ,Apple,MacBook Air 13 M4,16GB 256GB Midnight,2228375864418,Apple MacBook Air 13 M4 16GB 256GB Midnight,345,250,60,1800,ambient,,true,laptops
+B0R1IBU8CM,Ring,Indoor Camera 2nd Gen,White,2613361407654,Ring Indoor Camera 2nd Gen White,140,110,90,300,ambient,,false,smart_home
+B0XIBSY34Y,Microsoft,Xbox Wireless Controller,Carbon Black,2704267709307,Microsoft Xbox Wireless Controller Carbon Black,190,160,80,450,ambient,,false,gaming
+B0HZDEFY7T,SanDisk,Extreme Portable SSD,1TB,2876659290295,SanDisk Extreme Portable SSD 1TB,160,110,35,150,ambient,,false,computing
+B0JI7FOJHQ,OnePlus,Nord 5,256GB Phantom Grey,2052508072230,OnePlus Nord 5 256GB Phantom Grey,175,90,50,400,ambient,,true,phones
+B04RM3IUP1,Nothing,Phone 3a,128GB Black,2046334521185,Nothing Phone 3a 128GB Black,175,90,50,380,ambient,,true,phones
+B02JT51VW2,Bose,QuietComfort Ultra Earbuds,Black,2972633568586,Bose QuietComfort Ultra Earbuds Black,140,120,60,300,ambient,,false,audio
+B0T7PEANB7,Samsung,Galaxy Watch8,40mm Graphite,2098415900020,Samsung Galaxy Watch8 40mm Graphite,130,130,70,400,ambient,,true,wearables
+B068LTVLO1,Russell Hobbs,Honeycomb Kettle 26051,White,2320417239984,Russell Hobbs Honeycomb Kettle 26051 White,260,230,250,1500,ambient,,false,small_appliance
+B0VLY91671,Apple,iPhone 17,512GB Sage,2085789005765,Apple iPhone 17 512GB Sage,165,85,40,350,ambient,,true,phones
+B0UQMW738L,Anker,Soundcore Liberty 4 NC,Black,2252066444726,Anker Soundcore Liberty 4 NC Black,130,110,50,250,ambient,,false,audio
+B0P5OPKYC4,Amazon,Kindle Paperwhite Signature Edition,32GB Metallic Black,2727948409563,Amazon Kindle Paperwhite Signature Edition 32GB Metallic Black,200,150,35,420,ambient,,true,tablets
+B0HYHXUGFL,Logitech,MX Keys S,Graphite,2613059802525,Logitech MX Keys S Graphite,460,160,40,1000,ambient,,false,computing
+B05SQUHJI3,TP-Link,Deco X50 Mesh WiFi 6,3 Pack,2469776082913,TP-Link Deco X50 Mesh WiFi 6 3 Pack,260,220,140,1600,ambient,,false,computing
+B0AL7OVAR7,Google,Pixel 10 Pro,128GB Obsidian,2246012262205,Google Pixel 10 Pro 128GB Obsidian,170,90,40,380,ambient,,true,phones
+B0N0WWMYPB,Samsung,Galaxy S25,256GB Icyblue,2131427715425,Samsung Galaxy S25 256GB Icyblue,170,90,40,360,ambient,,true,phones
+B0CLRMXWMX,Dyson,V8 Advanced Cordless Vacuum,Silver Nickel,2824546225288,Dyson V8 Advanced Cordless Vacuum Silver Nickel,740,260,230,4200,ambient,,false,small_appliance
+B023KVUFZJ,Belkin,UltraGlass 2 Screen Protector iPhone 17,Clear,2500836477451,Belkin UltraGlass 2 Screen Protector iPhone 17 Clear,200,110,20,90,ambient,,true,accessories
+B091GSHSIQ,Apple,iPad Air 11 M3,128GB Space Grey,2315698254726,Apple iPad Air 11 M3 128GB Space Grey,270,200,50,850,ambient,,true,tablets
+B0HC1FCLU3,Garmin,Forerunner 265,Black,2409169488670,Garmin Forerunner 265 Black,160,90,90,320,ambient,,true,wearables
+B0RMJ543AB,JBL,Charge 6,Blue,2476839707898,JBL Charge 6 Blue,260,130,130,1300,ambient,,false,audio
+B0ALOU58FH,Samsung,T7 Shield Portable SSD,2TB,2127767056281,Samsung T7 Shield Portable SSD 2TB,130,90,35,150,ambient,,false,computing
+B0FCUP48XA,Anker,Prime Charger 100W GaN,Black,2576262147565,Anker Prime Charger 100W GaN Black,100,85,50,250,ambient,,false,accessories
+B0QLN3M94K,Xiaomi,Redmi 14C,128GB Midnight Black,2258238672027,Xiaomi Redmi 14C 128GB Midnight Black,180,90,50,380,ambient,,true,phones
+B0BUV4QU0J,Motorola,moto g85 5G,256GB Cobalt Blue,2912564657669,Motorola moto g85 5G 256GB Cobalt Blue,175,90,50,400,ambient,,true,phones
+B01MZFQKTT,Apple,AirPods 4,Standard,2393495072576,Apple AirPods 4 Standard,105,105,40,180,ambient,,false,audio
+B0FXK1IIRV,Nintendo,Switch 2 Pro Controller,Black,2831878862227,Nintendo Switch 2 Pro Controller Black,200,170,80,500,ambient,,false,gaming
+B0FCLXD979,Amazon,Echo Spot,Black,2390809228780,Amazon Echo Spot Black,140,140,130,550,ambient,,true,smart_home
+B0651BLCV5,Sony,WF-1000XM5,Black,2447382122155,Sony WF-1000XM5 Black,120,120,55,200,ambient,,false,audio
+B0SDE564O3,Samsung,45W Super Fast Charger,Black,2644151927045,Samsung 45W Super Fast Charger Black,100,65,40,120,ambient,,false,accessories
+B0VWZ9UKLO,Philips Hue,Bridge Pro,White,2644623048162,Philips Hue Bridge Pro White,150,150,60,350,ambient,,false,smart_home
+B0Z7K7D24R,Apple,iPhone 17 Pro Max,512GB Silver,2889785940392,Apple iPhone 17 Pro Max 512GB Silver,175,90,40,420,ambient,,true,phones
+B05CGRTWYF,Google,Nest Hub 2nd Gen,Chalk,2460940444995,Google Nest Hub 2nd Gen Chalk,210,150,130,800,ambient,,true,smart_home
+B0DG2HT4NY,Logitech,G502 X Plus,Black,2100119439642,Logitech G502 X Plus Black,190,150,80,400,ambient,,false,computing
+B0J7J4UDKM,Dell,S2725DS,27 inch QHD Monitor,2044279110990,Dell S2725DS 27 inch QHD Monitor,720,460,160,7200,ambient,,true,computing
+B0IH2WQTX9,HP,Laptop 15-fd1012na,Core Ultra 5 16GB 512GB Silver,2376459866756,HP Laptop 15-fd1012na Core Ultra 5 16GB 512GB Silver,500,320,75,2700,ambient,,true,laptops
+B0D534W605,Lenovo,IdeaPad Slim 3 15IRH10,Core i5 16GB 512GB Grey,2877526017366,Lenovo IdeaPad Slim 3 15IRH10 Core i5 16GB 512GB Grey,500,320,75,2600,ambient,,true,laptops
+B0LXL6D18J,Samsung,Galaxy Tab S10 FE,128GB Grey,2960176339466,Samsung Galaxy Tab S10 FE 128GB Grey,300,200,50,900,ambient,,true,tablets
+B0S5UDW3W6,Fitbit,Inspire 3,Midnight Zen,2227125584347,Fitbit Inspire 3 Midnight Zen,130,80,50,150,ambient,,true,wearables
+B0I3L9GR16,Ninja,Foodi MAX Dual Zone Air Fryer AF400UK,Black,2099574801579,Ninja Foodi MAX Dual Zone Air Fryer AF400UK Black,450,420,380,10000,ambient,,false,small_appliance
+B00ZSJP9C3,Sony,PlayStation 5 Pro,2TB,2915492110398,Sony PlayStation 5 Pro 2TB,520,420,150,6500,ambient,,false,gaming
+B0ZEE3S0JQ,EA,EA Sports FC 26,PS5,2382521099700,EA EA Sports FC 26 PS5,170,135,15,90,ambient,,false,gaming
+B0N0FHVBMQ,Samsung,Galaxy Z Flip7,256GB Blue Shadow,2985299094351,Samsung Galaxy Z Flip7 256GB Blue Shadow,175,90,50,420,ambient,,true,phones
+B01QFZ0SJQ,Anker,MagGo Power Bank 10K Qi2,Black,2114431466439,Anker MagGo Power Bank 10K Qi2 Black,130,90,45,330,ambient,UN3480,false,accessories
+B09E83QXXC,Hisense,32A4N,32 inch,2286220670102,Hisense 32A4N 32 inch,800,500,130,5500,ambient,,true,tv
+B0VVNH3FR4,Samsung,UE43U8000FKXXU,43 inch,2511302237202,Samsung UE43U8000FKXXU 43 inch,1050,650,140,9000,ambient,,true,tv
+B0U13MF859,Apple,iPhone 17 Pro Silicone Case with MagSafe,Black,2818884194931,Apple iPhone 17 Pro Silicone Case with MagSafe Black,190,105,25,90,ambient,,false,accessories
+B0FZR4ZAO5,Amazon,Basics High Speed HDMI Cable,2m,2331352965296,Amazon Basics High Speed HDMI Cable 2m,200,150,30,120,ambient,,false,accessories
+B01A9ZGNDL,Logitech,MK270 Wireless Keyboard and Mouse Combo,UK Layout,2016579985998,Logitech MK270 Wireless Keyboard and Mouse Combo UK Layout,480,200,45,750,ambient,,false,computing
+B0V9FMZ0CG,Beats,Studio Buds Plus,Black Gold,2593988516772,Beats Studio Buds Plus Black Gold,120,120,55,200,ambient,,false,audio
+B0YM2WEO4Q,Apple,Watch SE 3,40mm Midnight Aluminium,2266925810911,Apple Watch SE 3 40mm Midnight Aluminium,130,130,60,400,ambient,,true,wearables
+B0FA3CGH12,Samsung,Galaxy A26 5G,128GB Black,2196217012795,Samsung Galaxy A26 5G 128GB Black,175,90,35,370,ambient,,true,phones
+B04I72TX2L,Apple,MacBook Air 15 M4,16GB 512GB Sky Blue,2994458978593,Apple MacBook Air 15 M4 16GB 512GB Sky Blue,380,275,60,2300,ambient,,true,laptops
+B0AQ7G8SHZ,Philips Hue,Play Light Bar,Double Pack Black,2517907047192,Philips Hue Play Light Bar Double Pack Black,340,190,90,1300,ambient,,false,smart_home
+B0MO1ZFDCF,Seagate,Expansion Desktop Hard Drive,4TB,2870669026080,Seagate Expansion Desktop Hard Drive 4TB,220,170,80,1100,ambient,,false,computing
+B05WD7NMNT,Belkin,BoostCharge Pro Magnetic Power Bank 10K,Black,2824033439204,Belkin BoostCharge Pro Magnetic Power Bank 10K Black,130,90,45,320,ambient,UN3480,false,accessories
+B0DJ44B031,Xiaomi,Power Bank 20000mAh 33W,Black,2736183364117,Xiaomi Power Bank 20000mAh 33W Black,160,90,45,480,ambient,UN3480,false,accessories
+B0HZ8S8BRM,Apple,35W Dual USB-C Port Compact Power Adapter,White,2009086835184,Apple 35W Dual USB-C Port Compact Power Adapter White,110,80,45,180,ambient,,false,accessories
+B0BP11RKSQ,GoPro,HERO13 Black,Standard,2278923857959,GoPro HERO13 Black Standard,160,120,110,600,ambient,,true,cameras
+B031QNF36E,Samsung,Galaxy Buds3 Pro,Silver,2795633667024,Samsung Galaxy Buds3 Pro Silver,120,120,55,200,ambient,,false,audio
+B0E1ASYTVA,Fujifilm,Instax Mini 12,Clay White,2074045013910,Fujifilm Instax Mini 12 Clay White,160,140,100,500,ambient,,true,cameras
+B090E3FUMX,Amazon,Fire HD 10,32GB Black,2111869377115,Amazon Fire HD 10 32GB Black,290,190,40,750,ambient,,true,tablets
+B0G5W92LHP,Microsoft,Xbox Series S,512GB White,2900580513991,Microsoft Xbox Series S 512GB White,340,190,110,3400,ambient,,false,gaming
+B0QQUH7NTS,Ring,Stick Up Cam Battery,White,2218363102394,Ring Stick Up Cam Battery White,160,120,110,550,ambient,,false,smart_home
+B0VKR5ARLJ,Sonos,Era 100,Black,2765145386102,Sonos Era 100 Black,230,160,160,2600,ambient,,false,audio
+B0L2VPSSKO,WD,Elements Portable Hard Drive,2TB,2059363145031,WD Elements Portable Hard Drive 2TB,150,110,40,220,ambient,,false,computing
+B07NW2ILBR,Samsung,990 PRO NVMe SSD,2TB,2397794516380,Samsung 990 PRO NVMe SSD 2TB,150,90,20,80,ambient,,false,computing
+B0QJERFDB3,Ugreen,Nexode Power Bank 20000mAh 130W,Grey,2150797807837,Ugreen Nexode Power Bank 20000mAh 130W Grey,170,100,50,560,ambient,UN3480,false,accessories
+B00S71J7F6,INIU,Power Bank 20000mAh 22.5W,Black,2388527262483,INIU Power Bank 20000mAh 22.5W Black,160,90,40,450,ambient,UN3480,false,accessories
+B0AXSXXB11,Samsung,Power Bank 10000mAh 25W,Grey,2479507323611,Samsung Power Bank 10000mAh 25W Grey,140,85,35,300,ambient,UN3480,false,accessories
+B0TDHGJCOA,Apple,iPhone 17 Pro,512GB Silver,2122200606702,Apple iPhone 17 Pro 512GB Silver,165,85,40,380,ambient,,true,phones
+B0Z0CMZTHZ,Google,Pixel 9a,128GB Porcelain,2102531887018,Google Pixel 9a 128GB Porcelain,170,90,40,350,ambient,,true,phones
+B0OMUD9C5F,Apple,iPhone Air,256GB Sky Blue,2840997211090,Apple iPhone Air 256GB Sky Blue,165,85,35,300,ambient,,true,phones
+B0JMJFC6JZ,Samsung,Galaxy S25 Edge,256GB Titanium Silver,2161570756082,Samsung Galaxy S25 Edge 256GB Titanium Silver,170,90,40,350,ambient,,true,phones
+B0ZNHLP8U6,Apple,iPhone 16,256GB White,2426543343073,Apple iPhone 16 256GB White,165,85,40,340,ambient,,true,phones
+B0QTRPXXLR,Samsung,Galaxy A36 5G,128GB Awesome Black,2898554746097,Samsung Galaxy A36 5G 128GB Awesome Black,175,90,40,380,ambient,,true,phones
+B0XM6R8GEM,Google,Pixel 10 Pro XL,256GB Moonstone,2573726725482,Google Pixel 10 Pro XL 256GB Moonstone,175,95,40,400,ambient,,true,phones
+B0PJXFK25I,OnePlus,13,256GB Black Eclipse,2392427943847,OnePlus 13 256GB Black Eclipse,180,95,50,450,ambient,,true,phones
+B07CD6DXRL,Xiaomi,15,256GB Black,2360669666756,Xiaomi 15 256GB Black,175,90,50,420,ambient,,true,phones
+B0MR0A7JZ8,Nothing,Phone 3,256GB White,2405346633789,Nothing Phone 3 256GB White,175,90,50,420,ambient,,true,phones
+B017GI84N8,Samsung,Galaxy Z Fold7,256GB Silver Shadow,2570956587682,Samsung Galaxy Z Fold7 256GB Silver Shadow,190,110,55,550,ambient,,true,phones
+B0YUTD301V,Motorola,edge 60,256GB Pantone Gibraltar Sea,2407952664355,Motorola edge 60 256GB Pantone Gibraltar Sea,175,90,50,400,ambient,,true,phones
+B0YY8NWQF6,OtterBox,Defender Series iPhone 17 Pro Max Case,Black,2483992265738,OtterBox Defender Series iPhone 17 Pro Max Case Black,210,120,40,180,ambient,,false,accessories
+B0RIGZ1Y7J,Amazon,Basics USB-A to Lightning Cable,1.8m White,2655816136801,Amazon Basics USB-A to Lightning Cable 1.8m White,180,100,20,60,ambient,,false,accessories
+B0OR547KRY,Anker,3-Port 52.5W Car Charger,Black,2450738998304,Anker 3-Port 52.5W Car Charger Black,100,70,40,80,ambient,,false,accessories
+B04JYYBXES,ESR,HaloLock MagSafe Wallet,Black,2092961786428,ESR HaloLock MagSafe Wallet Black,160,100,20,70,ambient,,false,accessories
+B0DAVXYH92,PopSockets,PopGrip MagSafe,Black,2343369345923,PopSockets PopGrip MagSafe Black,130,70,25,40,ambient,,false,accessories
+B0DITCKPK2,Apple,USB-C to 3.5mm Headphone Jack Adapter,White,2309715795804,Apple USB-C to 3.5mm Headphone Jack Adapter White,100,60,15,20,ambient,,false,accessories
+B0Z78LGEZH,Spigen,Rugged Armor Pixel 10 Case,Matte Black,2456655901755,Spigen Rugged Armor Pixel 10 Case Matte Black,200,105,25,70,ambient,,false,accessories
+B0CL448FEA,Samsung,Galaxy S25 Ultra Silicone Case,Black,2891072498431,Samsung Galaxy S25 Ultra Silicone Case Black,200,110,25,80,ambient,,false,accessories
+B0NWRJUTCS,Apple,Watch Sport Band,46mm Black,2663904146588,Apple Watch Sport Band 46mm Black,160,60,25,50,ambient,,false,accessories
+B01CFKNLVY,Apple,Clear Case with MagSafe iPhone 17 Pro Max,Clear,2328597109639,Apple Clear Case with MagSafe iPhone 17 Pro Max Clear,190,105,25,100,ambient,,false,accessories
+B0WRD95Z2V,Amazon,Echo Show 15,Charcoal,2843844763063,Amazon Echo Show 15 Charcoal,480,320,90,3200,ambient,,true,smart_home
+B0A75N2E13,Google,Nest Learning Thermostat 4th Gen,Polished Silver,2884861622544,Google Nest Learning Thermostat 4th Gen Polished Silver,180,180,90,800,ambient,,true,smart_home
+B0ZNFKHZCV,Blink,Outdoor 4,2 Camera System,2403614468439,Blink Outdoor 4 2 Camera System,200,170,90,600,ambient,,false,smart_home
+B0KBWTDPJ2,Ring,Alarm Security Kit,5 Piece,2017021028508,Ring Alarm Security Kit 5 Piece,290,220,110,1500,ambient,,false,smart_home
+B0TJFFXJQO,Sony,ULT Field 1,Black,2295510416634,Sony ULT Field 1 Black,240,130,120,900,ambient,,false,audio
+B08E2AIZCG,JBL,Go 4,Black,2570345112570,JBL Go 4 Black,130,110,65,300,ambient,,false,audio
+B0C24DQOR6,JBL,Clip 5,Blue,2238638152893,JBL Clip 5 Blue,210,110,70,400,ambient,,false,audio
+B00E5JDXS5,Marshall,Emberton III,Black and Brass,2060697675149,Marshall Emberton III Black and Brass,220,130,110,1000,ambient,,false,audio
+B0P9XCO7Z7,Beats,Solo 4,Matte Black,2899989476733,Beats Solo 4 Matte Black,230,200,80,600,ambient,,false,audio
+B0LQVCC6HS,Google,Pixel Buds Pro 2,Hazel,2183921412102,Google Pixel Buds Pro 2 Hazel,120,120,55,200,ambient,,false,audio
+B0KNYN2BMA,Nothing,Ear,Black,2473840997010,Nothing Ear Black,130,130,50,180,ambient,,false,audio
+B0UVI7OMI4,Bose,QuietComfort Ultra Headphones,Black,2565972699617,Bose QuietComfort Ultra Headphones Black,260,230,90,1000,ambient,,false,audio
+B0OOYGTEO2,Sennheiser,Momentum 4 Wireless,Black,2506571030692,Sennheiser Momentum 4 Wireless Black,250,220,90,900,ambient,,false,audio
+B0N7GIR0RI,Apple,AirPods Max,USB-C Midnight,2430415041646,Apple AirPods Max USB-C Midnight,240,190,100,900,ambient,,false,audio
+B0S29OHBKG,Samsung,HW-Q600C Soundbar,3.1.2 Black,2588954542091,Samsung HW-Q600C Soundbar 3.1.2 Black,1000,330,230,9500,ambient,,false,audio
+B03AHK1HA0,Sonos,Beam Gen 2,Black,2539239550416,Sonos Beam Gen 2 Black,760,200,170,4000,ambient,,false,audio
+B0Z6FGH632,Sonos,Arc Ultra,Black,2205339886501,Sonos Arc Ultra Black,1260,240,180,9500,ambient,,false,audio
+B09J81XBTT,Audio-Technica,AT-LP60XBT Turntable,Black,2779939482604,Audio-Technica AT-LP60XBT Turntable Black,430,390,150,3200,ambient,,false,audio
+B0N92C1JLI,Amazon,Echo Studio,Charcoal,2870432339591,Amazon Echo Studio Charcoal,260,260,280,4000,ambient,,false,audio
+B0ASCTSTH6,Logitech,Lift Vertical Ergonomic Mouse,Graphite,2411833931610,Logitech Lift Vertical Ergonomic Mouse Graphite,150,120,90,250,ambient,,false,computing
+B0784KQOBS,WD,Black SN850X NVMe SSD,1TB,2458353496441,WD Black SN850X NVMe SSD 1TB,150,90,20,80,ambient,,false,computing
+B0W514OUYR,Crucial,DDR5 5600MHz Laptop Memory,32GB Kit,2599165720505,Crucial DDR5 5600MHz Laptop Memory 32GB Kit,160,110,20,60,ambient,,false,computing
+B01846PVCA,TP-Link,Archer AX55 WiFi 6 Router,Black,2128855479944,TP-Link Archer AX55 WiFi 6 Router Black,330,230,80,1100,ambient,,false,computing
+B0EHBCGGWR,TP-Link,TL-SG105 5-Port Gigabit Switch,Black,2384389768354,TP-Link TL-SG105 5-Port Gigabit Switch Black,160,110,40,300,ambient,,false,computing
+B0GPEJOOQ0,Anker,555 USB-C Hub 8-in-1,Grey,2152466319344,Anker 555 USB-C Hub 8-in-1 Grey,150,80,30,150,ambient,,false,computing
+B039CUZS98,Logitech,C920 HD Pro Webcam,Black,2826015394099,Logitech C920 HD Pro Webcam Black,200,120,80,350,ambient,,false,computing
+B0GNM41RBE,Razer,DeathAdder V3 Pro,Black,2331781492721,Razer DeathAdder V3 Pro Black,180,120,80,350,ambient,,false,computing
+B0KJKQD4QQ,Samsung,Odyssey G5 LS27CG510EUXXU,27 inch QHD 165Hz,2590905598019,Samsung Odyssey G5 LS27CG510EUXXU 27 inch QHD 165Hz,720,470,160,7500,ambient,,true,computing
+B066M8DIG5,LG,27GR75Q-B UltraGear,27 inch QHD 165Hz,2612175079200,LG 27GR75Q-B UltraGear 27 inch QHD 165Hz,720,470,160,7300,ambient,,true,computing
+B0PGDSPIQT,Dell,P2425H,24 inch FHD Monitor,2361036412440,Dell P2425H 24 inch FHD Monitor,640,420,150,6000,ambient,,true,computing
+B03V63ZPUL,Apple,Magic Keyboard with Touch ID,UK English White,2462002386960,Apple Magic Keyboard with Touch ID UK English White,440,140,30,500,ambient,,false,computing
+B089S4L3X3,Apple,Magic Mouse,USB-C White,2679877872126,Apple Magic Mouse USB-C White,190,110,50,200,ambient,,false,computing
+B0K2HVSQR8,Lenovo,Legion 5 Gen 10,Ryzen 7 RTX 5060 32GB 1TB,2202139894057,Lenovo Legion 5 Gen 10 Ryzen 7 RTX 5060 32GB 1TB,560,360,110,4800,ambient,,true,laptops
+B0HPSB3T0G,ASUS,Vivobook 15 X1504VA,Core i5 16GB 512GB Silver,2379987232383,ASUS Vivobook 15 X1504VA Core i5 16GB 512GB Silver,500,320,75,2600,ambient,,true,laptops
+B06PXMCXNY,ASUS,Zenbook 14 OLED UX3405CA,Core Ultra 7 16GB 1TB Blue,2398498887578,ASUS Zenbook 14 OLED UX3405CA Core Ultra 7 16GB 1TB Blue,420,290,70,2100,ambient,,true,laptops
+B0CKI4NA55,Dell,15 DC15250,Core i5 16GB 512GB Carbon Black,2107405395736,Dell 15 DC15250 Core i5 16GB 512GB Carbon Black,500,320,75,2700,ambient,,true,laptops
+B0V0RVAEHU,HP,OmniBook 5 14,Snapdragon X 16GB 512GB Silver,2552930720292,HP OmniBook 5 14 Snapdragon X 16GB 512GB Silver,420,290,70,2000,ambient,,true,laptops
+B02G4N7K9Z,Microsoft,Surface Laptop 7 13.8 inch,Snapdragon X Plus 16GB 512GB Platinum,2590753688504,Microsoft Surface Laptop 7 13.8 inch Snapdragon X Plus 16GB 512GB Platinum,380,280,70,2200,ambient,,true,laptops
+B0RVABPFRX,Apple,MacBook Pro 14 M5,16GB 512GB Space Black,2261643338624,Apple MacBook Pro 14 M5 16GB 512GB Space Black,360,270,80,2600,ambient,,true,laptops
+B0JXWXWE1T,Acer,Aspire Go 15,Core i3 8GB 512GB Silver,2282299283519,Acer Aspire Go 15 Core i3 8GB 512GB Silver,500,320,75,2400,ambient,,true,laptops
+B0NDXLT97N,Acer,Chromebook Plus 515,Core i3 8GB 256GB Grey,2707364389410,Acer Chromebook Plus 515 Core i3 8GB 256GB Grey,500,320,75,2400,ambient,,true,laptops
+B0YF3U9GB2,Apple,MacBook Pro 16 M4 Pro,24GB 512GB Space Black,2351559520111,Apple MacBook Pro 16 M4 Pro 24GB 512GB Space Black,400,300,90,3500,ambient,,true,laptops
+B0T94M80FW,Dell,XPS 13 9350,Core Ultra 7 16GB 512GB Platinum,2567357489110,Dell XPS 13 9350 Core Ultra 7 16GB 512GB Platinum,390,280,80,2200,ambient,,true,laptops
+B0TYWOETUF,HP,Envy x360 14,Core Ultra 5 16GB 512GB Silver,2939825911148,HP Envy x360 14 Core Ultra 5 16GB 512GB Silver,420,290,75,2300,ambient,,true,laptops
+B0KJE21V81,Lenovo,Yoga Slim 7x,Snapdragon X Elite 16GB 1TB Cosmic Blue,2515952892057,Lenovo Yoga Slim 7x Snapdragon X Elite 16GB 1TB Cosmic Blue,420,290,70,2000,ambient,,true,laptops
+B0M0RE5REL,ASUS,ROG Zephyrus G14,Ryzen AI 9 RTX 5070 32GB 1TB,2561448833752,ASUS ROG Zephyrus G14 Ryzen AI 9 RTX 5070 32GB 1TB,460,330,100,3400,ambient,,true,laptops
+B0YU7N1S2I,ASUS,TUF Gaming A15,Ryzen 7 RTX 4060 16GB 1TB,2150039486554,ASUS TUF Gaming A15 Ryzen 7 RTX 4060 16GB 1TB,560,360,110,4600,ambient,,true,laptops
+B0CD2ZFY9G,Samsung,Galaxy Book4 Edge,Snapdragon X Elite 16GB 512GB Sapphire Blue,2063842987371,Samsung Galaxy Book4 Edge Snapdragon X Elite 16GB 512GB Sapphire Blue,440,300,75,2300,ambient,,true,laptops
+B02J0DGMV6,Microsoft,Surface Pro 11,Snapdragon X Plus 16GB 256GB Platinum,2554669108631,Microsoft Surface Pro 11 Snapdragon X Plus 16GB 256GB Platinum,330,250,60,1400,ambient,,true,tablets
+B0KFCHBSAQ,Apple,iPad mini A17 Pro,128GB Starlight,2244250788099,Apple iPad mini A17 Pro 128GB Starlight,230,170,45,550,ambient,,true,tablets
+B049IGE6YW,Amazon,Fire HD 8,32GB Black,2227367586864,Amazon Fire HD 8 32GB Black,240,170,40,550,ambient,,true,tablets
+B0O8LUOLFA,Samsung,Galaxy Tab S11,128GB Grey,2016257918041,Samsung Galaxy Tab S11 128GB Grey,320,220,50,1000,ambient,,true,tablets
+B0YYSB6KV3,Apple,iPad Pro 11 M5,256GB Space Black,2221029341754,Apple iPad Pro 11 M5 256GB Space Black,270,200,50,900,ambient,,true,tablets
+B0GHZ4QAZL,Amazon,Kindle Colorsoft,16GB Black,2732086211879,Amazon Kindle Colorsoft 16GB Black,200,150,35,420,ambient,,true,tablets
+B0S27YMFLC,Lenovo,Tab M11,128GB Luna Grey,2115325936816,Lenovo Tab M11 128GB Luna Grey,310,200,50,850,ambient,,true,tablets
+B0JOL7D7MH,Hisense,55A6N,55 inch,2510821255612,Hisense 55A6N 55 inch,1380,830,160,17000,ambient,,true,tv
+B0P3EKH6HB,Samsung,UE65U8000FKXXU,65 inch,2774943232245,Samsung UE65U8000FKXXU 65 inch,1600,950,180,26000,ambient,,true,tv
+B0X8ED34L9,LG,OLED55C54LA,55 inch,2609284332951,LG OLED55C54LA 55 inch,1370,830,170,21000,ambient,,true,tv
+B0K1KWEJ5F,TCL,55C655K,55 inch,2183789554846,TCL 55C655K 55 inch,1380,830,160,17500,ambient,,true,tv
+B0SP5QPHVH,LG,43UT80006LA,43 inch,2149520964138,LG 43UT80006LA 43 inch,1050,650,140,9500,ambient,,true,tv
+B0K58WEFXH,Samsung,QE55Q7F1EUXXU,55 inch,2198244500863,Samsung QE55Q7F1EUXXU 55 inch,1380,830,160,18000,ambient,,true,tv
+B02695B18O,Hisense,50E7NQ,50 inch,2172105548089,Hisense 50E7NQ 50 inch,1220,760,150,12500,ambient,,true,tv
+B0HKHYCE5D,Sony,Bravia 7 K-65XR70,65 inch,2942667203562,Sony Bravia 7 K-65XR70 65 inch,1600,950,190,30000,ambient,,true,tv
+B0Q59TCNDZ,LG,OLED65C54LA,65 inch,2536150588443,LG OLED65C54LA 65 inch,1590,940,190,30000,ambient,,true,tv
+B0UG7ZRY7T,Hisense,65U7Q,65 inch,2640957429707,Hisense 65U7Q 65 inch,1600,950,180,28000,ambient,,true,tv
+B0HVTI7G35,Samsung,QE65S90FAEXXU,65 inch,2081233555237,Samsung QE65S90FAEXXU 65 inch,1590,940,190,29000,ambient,,true,tv
+B07G2QMK11,Samsung,QE75Q7F1EUXXU,75 inch,2552006283119,Samsung QE75Q7F1EUXXU 75 inch,1820,1080,200,38000,ambient,,true,tv
+B01CD0G3WI,LG,OLED77C54LA,77 inch,2041814852889,LG OLED77C54LA 77 inch,1870,1090,220,41000,ambient,,true,tv
+B0IHYJA8C8,TCL,85C855K,85 inch,2850379223238,TCL 85C855K 85 inch,2050,1220,230,56000,ambient,,true,tv
+B06X5N2HFS,Samsung,UE85DU7100KXXU,85 inch,2741658780859,Samsung UE85DU7100KXXU 85 inch,2050,1220,230,52000,ambient,,true,tv
+B0SG4FU8A0,Sony,Bravia 9 K-85XR90,85 inch,2873154072685,Sony Bravia 9 K-85XR90 85 inch,2050,1220,240,62000,ambient,,true,tv
+B0F71X0XYS,Apple,Watch Ultra 3,49mm Black Titanium,2541632620016,Apple Watch Ultra 3 49mm Black Titanium,150,150,80,650,ambient,,true,wearables
+B0M0VBP6WE,Google,Pixel Watch 4,41mm Obsidian,2721464368960,Google Pixel Watch 4 41mm Obsidian,130,130,60,350,ambient,,true,wearables
+B0ZTBZ5EZ2,Garmin,Venu 4,45mm Slate,2628364316636,Garmin Venu 4 45mm Slate,160,90,90,350,ambient,,true,wearables
+B0WN1VBGN0,Garmin,fenix 8,47mm AMOLED Slate Grey,2221268663952,Garmin fenix 8 47mm AMOLED Slate Grey,170,100,100,500,ambient,,true,wearables
+B03W3O7ACY,Xiaomi,Smart Band 9,Midnight Black,2405504740823,Xiaomi Smart Band 9 Midnight Black,130,80,45,120,ambient,,true,wearables
+B008L7V95K,Oura,Ring 4,Size 10 Silver,2011242201634,Oura Ring 4 Size 10 Silver,110,110,60,200,ambient,,false,wearables
+B00JDK3SR3,Samsung,Galaxy Watch Ultra,47mm Titanium Grey,2185458412570,Samsung Galaxy Watch Ultra 47mm Titanium Grey,150,150,80,550,ambient,,true,wearables
+B0IT9JUQB0,Fitbit,Versa 4,Black Graphite,2003273840722,Fitbit Versa 4 Black Graphite,130,90,60,250,ambient,,true,wearables
+B0ZSDJ0E47,Microsoft,Xbox Series X,1TB Black,2834312405295,Microsoft Xbox Series X 1TB Black,390,210,210,6800,ambient,,false,gaming
+B0R962YEDG,Meta,Quest 3S,128GB White,2195034534725,Meta Quest 3S 128GB White,260,190,110,1400,ambient,,true,gaming
+B03M782L0G,Sony,PlayStation Portal Remote Player,White,2582413284515,Sony PlayStation Portal Remote Player White,330,150,110,1100,ambient,,true,gaming
+B08I7S8UC3,Nintendo,Pokemon Legends Z-A,Switch 2,2090518590702,Nintendo Pokemon Legends Z-A Switch 2,170,105,15,60,ambient,,false,gaming
+B0IEBW4QZ2,Activision,Call of Duty Black Ops 7,PS5,2100496589947,Activision Call of Duty Black Ops 7 PS5,170,135,15,90,ambient,,false,gaming
+B0GAEDTX27,Turtle Beach,Stealth 600 Gen 3 Headset,Black,2364758128439,Turtle Beach Stealth 600 Gen 3 Headset Black,240,210,100,700,ambient,,false,gaming
+B0MZGBQNAF,Nintendo,Switch OLED,White,2156574995223,Nintendo Switch OLED White,340,200,110,1800,ambient,,true,gaming
+B0CV8OX03O,DJI,Osmo Pocket 3,Standard Combo,2798222422394,DJI Osmo Pocket 3 Standard Combo,180,130,80,500,ambient,,true,cameras
+B0OLNAI3GR,DJI,Mini 4 Pro,DJI RC 2 Fly More Combo,2740139580520,DJI Mini 4 Pro DJI RC 2 Fly More Combo,300,240,150,2200,ambient,,true,cameras
+B0IUY9S22T,Canon,EOS R50,RF-S 18-45mm Kit Black,2733446199349,Canon EOS R50 RF-S 18-45mm Kit Black,200,160,140,1000,ambient,,true,cameras
+B00578PVAN,Sony,ZV-E10 II,16-50mm Kit Black,2134058463390,Sony ZV-E10 II 16-50mm Kit Black,200,160,140,900,ambient,,true,cameras
+B0253L62M6,Fujifilm,X-T50,XC 15-45mm Kit Charcoal Silver,2157651751749,Fujifilm X-T50 XC 15-45mm Kit Charcoal Silver,200,160,140,1000,ambient,,true,cameras
+B0UC6WQEY5,Insta360,X5,Standard,2348039879210,Insta360 X5 Standard,180,130,90,500,ambient,,true,cameras
+B055GBVO37,DJI,Osmo Action 5 Pro,Standard Combo,2909368074471,DJI Osmo Action 5 Pro Standard Combo,170,130,80,500,ambient,,true,cameras
+B0H6A66IZ7,Canon,RF 50mm F1.8 STM,Lens,2275578383055,Canon RF 50mm F1.8 STM Lens,100,90,90,250,ambient,,true,cameras
+B0MJDTJRO5,Canon,LP-E6NH Battery Pack,2130mAh,2620022059015,Canon LP-E6NH Battery Pack 2130mAh,110,70,35,110,ambient,UN3480,false,accessories
+B0W662XMK5,Sony,NP-FZ100 Rechargeable Battery,2280mAh,2281065663791,Sony NP-FZ100 Rechargeable Battery 2280mAh,110,70,35,110,ambient,UN3480,false,accessories
+B0MZ23JG5E,GoPro,Enduro Rechargeable Battery,1720mAh,2797537910701,GoPro Enduro Rechargeable Battery 1720mAh,100,70,25,70,ambient,UN3480,false,accessories
+B0N7354Q6D,DJI,Mini 4 Pro Intelligent Flight Battery Plus,3850mAh,2270461651617,DJI Mini 4 Pro Intelligent Flight Battery Plus 3850mAh,150,90,50,300,ambient,UN3480,false,accessories
+B0JO09I83O,EcoFlow,River 3 Portable Power Station,245Wh,2930818442137,EcoFlow River 3 Portable Power Station 245Wh,300,260,180,4000,ambient,UN3481,false,accessories
+B0LV06WHMU,Jackery,Explorer 1000 v2 Portable Power Station,1070Wh,2568444752841,Jackery Explorer 1000 v2 Portable Power Station 1070Wh,400,300,330,12500,ambient,UN3481,false,accessories
+B0NSUGT863,EcoFlow,Delta 2 Portable Power Station,1024Wh,2472843995825,EcoFlow Delta 2 Portable Power Station 1024Wh,470,320,360,14000,ambient,UN3481,false,accessories
+B0I41UHZFC,Anker,SOLIX C1000 Portable Power Station,1056Wh,2311624463361,Anker SOLIX C1000 Portable Power Station 1056Wh,450,280,320,14500,ambient,UN3481,false,accessories
+B04GJDYAV6,Segway,Navimow i105E Robot Lawn Mower,Grey,2956511426960,Segway Navimow i105E Robot Lawn Mower Grey,700,560,350,17000,ambient,UN3481,false,smart_home
+B0RGDS707C,Worx,Landroid M500 WR141E Robot Lawn Mower,Orange,2698486746802,Worx Landroid M500 WR141E Robot Lawn Mower Orange,750,520,330,14000,ambient,UN3481,false,smart_home
+B05KY4RNEJ,De'Longhi,Magnifica S ECAM22.110.B Bean to Cup,Black,2179011155837,De'Longhi Magnifica S ECAM22.110.B Bean to Cup Black,470,330,420,10500,ambient,,false,small_appliance
+B0MFDMRA05,Nespresso,Vertuo Pop by Magimix,Black,2287794195336,Nespresso Vertuo Pop by Magimix Black,380,200,300,4000,ambient,,false,small_appliance
+B08WNAXF8J,Ninja,CREAMi Ice Cream Maker NC300UK,Silver,2047680818349,Ninja CREAMi Ice Cream Maker NC300UK Silver,440,310,340,6500,ambient,,false,small_appliance
+B0Y705BZY4,Shark,Stratos Cordless Vacuum IZ400UKT,Grey,2001408069949,Shark Stratos Cordless Vacuum IZ400UKT Grey,760,280,260,5500,ambient,,false,small_appliance
+B02TYZPGQL,Dyson,V15 Detect Absolute,Yellow Nickel,2465402571585,Dyson V15 Detect Absolute Yellow Nickel,800,260,260,6500,ambient,,false,small_appliance
+B0XXF22SA3,Samsung,MS23K3513AK Solo Microwave,23L Black,2881464149591,Samsung MS23K3513AK Solo Microwave 23L Black,560,400,340,13000,ambient,,false,small_appliance
+B0RAVEMPSK,Breville,HotCup Hot Water Dispenser VKJ318,Black,2193259583511,Breville HotCup Hot Water Dispenser VKJ318 Black,260,200,290,1600,ambient,,false,small_appliance
+B0UUT5A80B,Philips,Airfryer 3000 Series HD9252,Black,2997492429762,Philips Airfryer 3000 Series HD9252 Black,390,330,360,5000,ambient,,false,small_appliance
+B0H1NL4487,Dyson,Airwrap i.d. Multi-Styler,Strawberry Bronze,2159103439946,Dyson Airwrap i.d. Multi-Styler Strawberry Bronze,360,280,180,2800,ambient,,false,small_appliance
+B0PH5YON7Q,eufy,RoboVac L60 Hybrid,Black,2528950846618,eufy RoboVac L60 Hybrid Black,500,480,170,5500,ambient,,false,small_appliance
+B0Z38RK0BQ,Ninja,Speedi 10-in-1 Rapid Cooker ON400UK,Grey,2811117657999,Ninja Speedi 10-in-1 Rapid Cooker ON400UK Grey,440,380,380,8500,ambient,,false,small_appliance
+B0USEJ3SV6,Samsung,RS68A8820S9,American Fridge Freezer Silver,2569713670286,Samsung RS68A8820S9 American Fridge Freezer Silver,1850,950,780,125000,ambient,,false,large_appliance
+B0JKN7SL5I,LG,GSLV71PZTD,American Fridge Freezer Shiny Steel,2691129813473,LG GSLV71PZTD American Fridge Freezer Shiny Steel,1860,960,790,125000,ambient,,false,large_appliance
+B0N6PCRTI8,Hisense,RQ5P470SAFE,Multi-Door Fridge Freezer Stainless,2419764716368,Hisense RQ5P470SAFE Multi-Door Fridge Freezer Stainless,1850,850,770,115000,ambient,,false,large_appliance
+B0GOI2KFJL,Samsung,RB34C632ESA,Fridge Freezer Silver,2061845456474,Samsung RB34C632ESA Fridge Freezer Silver,1950,660,720,78000,ambient,,false,large_appliance
+B0LLIV6S6Z,Bosch,KGN27NLEAG Series 2,Fridge Freezer Inox Look,2715785124442,Bosch KGN27NLEAG Series 2 Fridge Freezer Inox Look,1900,660,720,68000,ambient,,false,large_appliance
+B0U3Z767KU,Beko,CFG4686VW,Fridge Freezer White,2500597948115,Beko CFG4686VW Fridge Freezer White,1900,620,720,60000,ambient,,false,large_appliance
+B04BZWPUPG,AEG,RCB736E5MX,Fridge Freezer Stainless,2763712863544,AEG RCB736E5MX Fridge Freezer Stainless,2000,660,720,80000,ambient,,false,large_appliance
+B0AEBJSSC4,Hisense,FC184D4AW1,Chest Freezer 145L White,2580058754325,Hisense FC184D4AW1 Chest Freezer 145L White,900,620,920,35000,ambient,,false,large_appliance
+B00KDL51NN,Samsung,WW90CGC04DAE,9kg Washing Machine White,2447515690124,Samsung WW90CGC04DAE 9kg Washing Machine White,900,650,630,72000,ambient,,false,large_appliance
+B06BL4T9J7,LG,F4V310WSE,10kg Washing Machine White,2088239905004,LG F4V310WSE 10kg Washing Machine White,900,650,630,72000,ambient,,false,large_appliance
+B0D5QYO1JU,Bosch,WGG24409GB Series 6,9kg Washing Machine White,2582290090001,Bosch WGG24409GB Series 6 9kg Washing Machine White,900,650,650,75000,ambient,,false,large_appliance
+B06WC5EOQX,Beko,B5W5841AW,8kg Washing Machine White,2778986953594,Beko B5W5841AW 8kg Washing Machine White,900,650,620,68000,ambient,,false,large_appliance
+B0MY61DPHE,Hotpoint,NSWM1046WWUK,10kg Washing Machine White,2367297220077,Hotpoint NSWM1046WWUK 10kg Washing Machine White,900,650,650,72000,ambient,,false,large_appliance
+B0XL2EF515,AEG,LFR71844B,8kg Washing Machine White,2510029886533,AEG LFR71844B 8kg Washing Machine White,900,650,660,78000,ambient,,false,large_appliance
+B0D18V18Y4,Miele,WWD320 WCS,8kg Washing Machine Lotus White,2860444540771,Miele WWD320 WCS 8kg Washing Machine Lotus White,900,650,690,90000,ambient,,false,large_appliance
+B0XTQVXKN0,Samsung,DV90BB9445GH,9kg Heat Pump Tumble Dryer Graphite,2435214804430,Samsung DV90BB9445GH 9kg Heat Pump Tumble Dryer Graphite,900,650,680,55000,ambient,,false,large_appliance
+B0VX3FIBNL,Bosch,WQB246C9GB Series 8,9kg Heat Pump Tumble Dryer White,2265965560572,Bosch WQB246C9GB Series 8 9kg Heat Pump Tumble Dryer White,900,650,680,58000,ambient,,false,large_appliance
+B0QWHEZWBG,Beko,B5T4823RW,8kg Heat Pump Tumble Dryer White,2118150267117,Beko B5T4823RW 8kg Heat Pump Tumble Dryer White,900,650,650,50000,ambient,,false,large_appliance
+B0YU0YATO9,Hotpoint,H3D81WBUK,8kg Condenser Tumble Dryer White,2471938697354,Hotpoint H3D81WBUK 8kg Condenser Tumble Dryer White,900,650,630,42000,ambient,,false,large_appliance
+B053EXNWXL,Samsung,WD90T534DBW,9kg 6kg Washer Dryer White,2082782406254,Samsung WD90T534DBW 9kg 6kg Washer Dryer White,900,650,650,78000,ambient,,false,large_appliance
+B0S7L5LTUH,Bosch,SMS2HVI66G Series 2,Freestanding Dishwasher Silver,2252168872786,Bosch SMS2HVI66G Series 2 Freestanding Dishwasher Silver,880,660,680,47000,ambient,,false,large_appliance
+B068IW7FIK,Beko,DVN05C20W,Freestanding Dishwasher White,2686889728280,Beko DVN05C20W Freestanding Dishwasher White,880,650,670,42000,ambient,,false,large_appliance
+B0SV2HNB7L,AEG,FFB53940ZM,Freestanding Dishwasher Stainless,2323794120128,AEG FFB53940ZM Freestanding Dishwasher Stainless,880,660,680,48000,ambient,,false,large_appliance
+B0CE7S5IYU,Miele,G 5310 SC,Freestanding Dishwasher White,2643100503552,Miele G 5310 SC Freestanding Dishwasher White,880,660,680,52000,ambient,,false,large_appliance
+B07LXILMB4,Hotpoint,HDM67V9HCX,60cm Double Oven Electric Cooker Inox,2914146882315,Hotpoint HDM67V9HCX 60cm Double Oven Electric Cooker Inox,950,690,660,60000,ambient,,false,large_appliance
+B0XAO0ZN8G,Rangemaster,Professional Plus 90,Dual Fuel Range Cooker Black,2962326780630,Rangemaster Professional Plus 90 Dual Fuel Range Cooker Black,1000,720,960,130000,ambient,,false,large_appliance

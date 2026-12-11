@@ -1,5 +1,6 @@
 //! Inbound: trucks arriving, unloaders, and receivers.
 
+use common_events::Sku;
 use std::sync::Arc;
 
 use rand::RngExt;
@@ -53,7 +54,7 @@ struct Truck {
 pub async fn trucks(ctx: Ctx, popularity: Arc<Popularity>) {
     let inbound = &ctx.config.inbound;
     let [lo, hi] = inbound.units_per_case;
-    let case_size = |sku: u64| lo + (sku % u64::from(hi - lo + 1)) as u32;
+    let case_size = |sku: Sku| lo + (stable_hash(sku) % u64::from(hi - lo + 1)) as u32;
     while until_next(&ctx, &inbound.trucks_per_hour).await {
         let available = match supply::available(&ctx.api, &ctx.config.apis.inventory).await {
             Ok(a) => a,
@@ -62,10 +63,18 @@ pub async fn trucks(ctx: Ctx, popularity: Arc<Popularity>) {
                 continue;
             }
         };
+        let apis = &ctx.config.apis;
+        let on_the_way = match supply::on_the_way(&ctx.api, &apis.inbound, &apis.stow).await {
+            Ok(units) => units,
+            Err(e) => {
+                tracing::warn!("Supplier couldn't see what's already on its way: {e}");
+                continue;
+            }
+        };
         let lines = supply::order(
             &popularity,
             &available,
-            &ctx.pipeline.on_the_way(ctx.clock.now()),
+            &on_the_way,
             inbound.reorder_days,
             inbound.target_days,
             between(inbound.skus_per_truck) as usize,
@@ -74,10 +83,6 @@ pub async fn trucks(ctx: Ctx, popularity: Arc<Popularity>) {
         );
         if lines.is_empty() {
             continue;
-        }
-        let now = ctx.clock.now();
-        for &(sku, cases, per_case) in &lines {
-            ctx.pipeline.add(now, sku, cases * per_case);
         }
         let shipment_id = rand::rng().random_range(1_000_000..10_000_000_u64);
         let cases: Vec<_> = lines
@@ -122,7 +127,7 @@ pub async fn trucks(ctx: Ctx, popularity: Arc<Popularity>) {
 #[derive(Deserialize)]
 struct Case {
     case_id: String,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
 }
 
@@ -236,7 +241,7 @@ pub async fn receiver(ctx: Ctx, n: u32) {
                 tracing::debug!(
                     receiver = me,
                     case_id = case.case_id,
-                    sku = case.sku,
+                    sku = %case.sku,
                     tote_id,
                     "Received"
                 );
@@ -255,4 +260,12 @@ pub async fn receiver(ctx: Ctx, n: u32) {
             }
         }
     }
+}
+
+/// The same number for a product on every run (unlike `std`'s randomly seeded hasher), so
+/// each product keeps its case size.
+fn stable_hash(sku: Sku) -> u64 {
+    sku.as_str().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
 }

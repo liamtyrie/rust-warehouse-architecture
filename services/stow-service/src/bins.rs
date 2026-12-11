@@ -24,6 +24,7 @@
 //! Whatever can't be placed (the qualifying bins are full, or no bin could ever take it) is
 //! reported back as a [`Shortfall`], and the stower takes those units to Problem Solve.
 
+use common_events::Sku;
 use std::collections::{HashMap, HashSet};
 
 use common_events::problem_solve::ProblemReason;
@@ -242,7 +243,7 @@ fn available(item: &Item, units: i64, excluded_bays: &[String]) -> Document {
         vec![
             doc! { "spec.mixed_sku": true },
             doc! { "skus": { "$size": 0 } },
-            doc! { "skus": [item.sku as i64] },
+            doc! { "skus": [item.sku] },
         ],
     );
     filter.insert(
@@ -344,7 +345,15 @@ pub async fn allocate(
                         "used_weight_g": item.weight_g * take,
                     };
                     inc.insert(contents_key(item.sku), take);
-                    doc! { "$inc": inc, "$addToSet": { "skus": item.sku as i64 } }
+                    inc.insert(
+                        format!("{}.volume_mm3", space_key(item.sku)),
+                        item.volume_mm3 * take,
+                    );
+                    inc.insert(
+                        format!("{}.weight_g", space_key(item.sku)),
+                        item.weight_g * take,
+                    );
+                    doc! { "$inc": inc, "$addToSet": { "skus": item.sku } }
                 },
             )
             .session(&mut *session)
@@ -443,8 +452,13 @@ pub fn indexes() -> Vec<IndexModel> {
 }
 
 /// The field holding a SKU's unit count in a bin's `contents`.
-pub fn contents_key(sku: u64) -> String {
+pub fn contents_key(sku: Sku) -> String {
     format!("contents.{sku}")
+}
+
+/// The field holding the space a SKU's units take up in a bin.
+pub fn space_key(sku: Sku) -> String {
+    format!("space.{sku}")
 }
 
 /// Give bins from before per-SKU counts existed their `contents`, rebuilt from the stow

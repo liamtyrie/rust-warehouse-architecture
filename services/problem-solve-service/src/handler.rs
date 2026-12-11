@@ -56,7 +56,7 @@ impl CaseIntake {
         uow.commit().await.map_err(|e| e.to_string())?;
         tracing::info!(
             problem_id = p.problem_id,
-            sku = p.sku,
+            sku = %p.sku,
             quantity = p.quantity,
             reason = ?p.reason,
             source = ?p.source,

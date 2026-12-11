@@ -1,7 +1,8 @@
 {{- if include "warehouse.siteConfigEnabled" . }}
-# Site layout and product feed. Only the setup and import Jobs read these, and those Jobs run as
-# pre-install/pre-upgrade hooks, so this has to be a hook too (ordinary resources are created
-# after pre-* hooks run).
+# Site layout and product feed. The setup and import Jobs read these, and so do the services
+# (pick-service needs the layout to run). The Jobs run as pre-install/pre-upgrade hooks, so this
+# has to be a hook too (ordinary resources are created after pre-* hooks run); it is kept
+# afterwards (before-hook-creation) so the services can mount it.
 apiVersion: v1
 kind: ConfigMap
 metadata:

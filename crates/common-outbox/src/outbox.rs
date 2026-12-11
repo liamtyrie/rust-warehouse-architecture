@@ -16,6 +16,10 @@ const INBOX_COLLECTION: &str = "processed_events";
 
 /// How long published records are kept before MongoDB's TTL monitor deletes them.
 const SENT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long a consumer remembers an event it has handled. Longer than any topic keeps a
+/// message (7 days, 30 for dead letters, which can be replayed), so nothing still deliverable
+/// is forgotten, while the collection stops growing for ever.
+const PROCESSED_RETENTION: Duration = Duration::from_secs(35 * 24 * 60 * 60);
 
 /// A record that an incoming event has been handled. `_id` is the incoming `event_id`, so the
 /// unique `_id` index is what makes de-duplication race-free.
@@ -27,6 +31,9 @@ struct ProcessedEvent {
     processed_at: DateTime,
 }
 
+/// After this many failed publishes a record counts as `failed` in the stats.
+pub const STUCK_AFTER_ATTEMPTS: u32 = 10;
+
 /// Backlog figures for dashboards and alerting.
 #[derive(Debug, Clone, Serialize)]
 pub struct OutboxStats {
@@ -34,7 +41,8 @@ pub struct OutboxStats {
     pub pending: u64,
     /// Claimed by a relay right now.
     pub processing: u64,
-    /// Gave up after too many attempts; needs attention.
+    /// Still unsent after many attempts (Kafka unreachable, or a message it won't take): the
+    /// relay keeps retrying, but it needs attention.
     pub failed: u64,
     pub sent_last_minute: u64,
     /// Age of the oldest record not yet sent (pending or processing).
@@ -78,7 +86,13 @@ impl Outbox {
         Ok(OutboxStats {
             pending: count("pending").await?,
             processing: count("processing").await?,
-            failed: count("failed").await?,
+            failed: self
+                .outbox
+                .count_documents(doc! {
+                    "status": { "$ne": "sent" },
+                    "attempts": { "$gte": i64::from(STUCK_AFTER_ATTEMPTS) },
+                })
+                .await?,
             sent_last_minute: self
                 .outbox
                 .count_documents(
@@ -97,6 +111,10 @@ impl Outbox {
                 IndexModel::builder()
                     .keys(doc! { "status": 1, "available_at": 1, "created_at": 1 })
                     .build(),
+                // "Is anything older for this key still unsent?", asked before each claim.
+                IndexModel::builder()
+                    .keys(doc! { "topic": 1, "key": 1, "created_at": 1, "seq": 1 })
+                    .build(),
                 // Finding claims whose lease has expired.
                 IndexModel::builder()
                     .keys(doc! { "status": 1, "claimed_at": 1 })
@@ -108,6 +126,18 @@ impl Outbox {
                     .options(IndexOptions::builder().expire_after(SENT_RETENTION).build())
                     .build(),
             ])
+            .await?;
+        self.inbox
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "processed_at": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .expire_after(PROCESSED_RETENTION)
+                            .build(),
+                    )
+                    .build(),
+            )
             .await?;
         Ok(())
     }
@@ -194,6 +224,7 @@ impl UnitOfWork {
             status: OutboxStatus::Pending,
             attempts: 0,
             created_at: now,
+            seq: next_seq(),
             available_at: now,
             claimed_at: None,
             claim_token: None,
@@ -225,6 +256,24 @@ impl UnitOfWork {
     pub async fn abort(mut self) {
         // Errors here just mean the server already aborted it (e.g. after a write error).
         let _ = self.session.abort_transaction().await;
+    }
+}
+
+/// A strictly increasing number for ordering records written in the same millisecond:
+/// microseconds since the epoch, bumped if the clock hasn't moved since the last one.
+fn next_seq() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as i64);
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
     }
 }
 

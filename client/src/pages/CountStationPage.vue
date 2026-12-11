@@ -106,7 +106,7 @@ function scan(code: string) {
     return
   }
   scanError.value =
-    text === String(count.sku)
+    text.toUpperCase() === count.sku
       ? `That's the item. Scan the bin label (${count.bin_id}) to start counting.`
       : `That's bin ${text.toUpperCase()}; this count is in bin ${count.bin_id}.`
   focusScan()
@@ -204,7 +204,7 @@ interface Done {
   count_id: string
   at: string
   bin_id: string
-  sku: number
+  sku: string
   name: string
   counted: number
   variance: number | null

@@ -43,8 +43,7 @@ const DB_NAME: &str = "warehouse_stow";
 const CONSUMER_GROUP: &str = "stow-service";
 const CATALOG_CONSUMER_GROUP: &str = "stow-service.catalog";
 const RESTOW_CONSUMER_GROUP: &str = "stow-service.restow";
-const PICKS_CONSUMER_GROUP: &str = "stow-service.picks";
-const ADJUSTMENTS_CONSUMER_GROUP: &str = "stow-service.adjustments";
+const STOCK_LEVELS_CONSUMER_GROUP: &str = "stow-service.stock-levels";
 const HEALTH_PORT: u16 = 8093;
 
 #[derive(Parser)]
@@ -86,8 +85,7 @@ fn topics() -> Vec<TopicSpec> {
             topics::ITEMS_RECEIVED,
             topics::PRODUCT_DETAILS_CHANGED,
             topics::PROBLEM_RESOLVED,
-            topics::ITEM_PICKED,
-            topics::STOCK_ADJUSTMENTS,
+            topics::STOCK_LEVEL_CHANGED,
         ],
     )
 }
@@ -178,19 +176,13 @@ async fn run() -> Result<(), BoxError> {
         Box::new(RestowHandler(handler.clone())),
         producer.clone(),
     )?;
-    // Picked stock frees its bin space.
-    let picks_consumer = EventConsumer::new(
+    // Inventory's movements: picks free bin space, and counts correct it. Following
+    // inventory's books (rather than picks and counts separately) keeps the two in step
+    // whatever order those arrive in.
+    let stock_levels_consumer = EventConsumer::new(
         &kafka,
-        topics::ITEM_PICKED,
-        PICKS_CONSUMER_GROUP,
-        Box::new(picks::PickHandler::new(outbox.clone())),
-        producer.clone(),
-    )?;
-    // Counts that corrected the books correct bin space too.
-    let adjustments_consumer = EventConsumer::new(
-        &kafka,
-        topics::STOCK_ADJUSTMENTS,
-        ADJUSTMENTS_CONSUMER_GROUP,
+        topics::STOCK_LEVEL_CHANGED,
+        STOCK_LEVELS_CONSUMER_GROUP,
         Box::new(picks::PickHandler::new(outbox.clone())),
         producer.clone(),
     )?;
@@ -234,10 +226,9 @@ async fn run() -> Result<(), BoxError> {
             Component::new("items-received consumer", consumer.start(&shutdown)),
             Component::new("catalog consumer", catalog_consumer.start(&shutdown)),
             Component::new("restow consumer", restow_consumer.start(&shutdown)),
-            Component::new("picks consumer", picks_consumer.start(&shutdown)),
             Component::new(
-                "adjustments consumer",
-                adjustments_consumer.start(&shutdown),
+                "stock levels consumer",
+                stock_levels_consumer.start(&shutdown),
             ),
             Component::new("outbox relay", async {
                 relay.run(&shutdown).await;

@@ -46,7 +46,7 @@ impl ShortIntake {
         let joined = self
             .counts
             .update_one(
-                doc! { "bin_id": &short.bin_id, "sku": short.sku as i64, "open": true },
+                doc! { "bin_id": &short.bin_id, "sku": short.sku, "open": true },
                 doc! { "$inc": { "shorts": 1, "units_short": i64::from(short.missing()) } },
             )
             .session(uow.session())
@@ -56,7 +56,7 @@ impl ShortIntake {
             uow.commit().await.map_err(|e| e.to_string())?;
             tracing::info!(
                 bin_id = short.bin_id,
-                sku = short.sku,
+                sku = %short.sku,
                 "Short joined an open count"
             );
             return Ok(());
@@ -106,7 +106,7 @@ impl ShortIntake {
         tracing::info!(
             count_id = task.count_id,
             bin_id = task.bin_id,
-            sku = task.sku,
+            sku = %task.sku,
             "Count raised"
         );
         Ok(())

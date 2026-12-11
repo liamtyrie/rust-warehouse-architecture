@@ -74,7 +74,7 @@ export interface ZoneUtilisation extends Utilisation {
 export interface StowedItem {
   stow_id: string
   receipt_id: string
-  sku: number
+  sku: string
   quantity: number
   bin_id: string
   stowed_at: string
@@ -101,7 +101,7 @@ export interface StockSummary {
 
 // GET /api/services/inventory-service/stock?q=<sku prefix>&limit=50   (sorted by on_hand desc)
 export interface SkuStock {
-  sku: number
+  sku: string
   on_hand: number
   reserved: number
   bins: number
@@ -112,7 +112,7 @@ export interface SkuStock {
 //   reason "adjustment": a count corrected the books (delta can be + or -).
 export interface Movement {
   movement_id: string
-  sku: number
+  sku: string
   bin_id: string
   delta: number
   reason: "stow" | "pick" | "adjustment"
@@ -125,7 +125,7 @@ export interface Movement {
 export interface WaitingReplacement {
   replacement_id: string
   order_id: string
-  sku: number
+  sku: string
   quantity: number
   /** The bin the units were short in. */
   short_bin_id: string
@@ -135,7 +135,7 @@ export interface WaitingReplacement {
 // GET /api/services/inventory-service/bins/{bin_id}/stock
 //   Never shown on the count station: counts are blind.
 export interface BinStockRow {
-  sku: number
+  sku: string
   on_hand: number
   reserved: number
   /** > 0 while a count is open for this bin + SKU. */
@@ -156,7 +156,7 @@ export interface ReceiptSummary {
 export interface Receipt {
   receipt_id: string
   shipment_id: number
-  sku: number
+  sku: string
   quantity: number
   /** Units of this scan sent to Problem Solve as damaged (0 for older data). */
   damaged: number
@@ -173,9 +173,16 @@ export interface ProductPage {
   items: Product[]
 }
 export interface Product {
-  sku: number
+  sku: string
   version: number
+  /** Full display name, e.g. "Apple iPhone 17 Pro 256GB Silver". */
   name: string
+  brand: string | null
+  model: string | null
+  /** Storage, colour or size. */
+  variant: string | null
+  /** EAN-13 barcode. */
+  ean: string | null
   dimensions: { length_mm: number; width_mm: number; height_mm: number }
   weight_g: number
   temperature: "ambient" | "chilled" | "frozen" | string
@@ -187,7 +194,7 @@ export interface Product {
 
 // ── Problem Solve ──────────────────────────────────────────────────────────────────────────
 
-export type ProblemReason = "damaged" | "no_space" | "no_compatible_location"
+export type ProblemReason = "damaged" | "no_space" | "no_compatible_location" | "unknown_product"
 export type ProblemSource = "receive" | "stow"
 export type Resolution = "restow" | "return_to_vendor" | "liquidate" | "donate" | "dispose"
 
@@ -212,7 +219,7 @@ export interface ProblemCase {
   reason: ProblemReason
   detail: string
   receipt_id: string
-  sku: number
+  sku: string
   quantity: number
   reported_at: string
   resolution: Resolution | null
@@ -237,7 +244,7 @@ export interface ResolveRequest {
 export type OrderStatus = "placed" | "backordered" | "allocated" | "picking" | "picked" | "packed" | "shipped"
 
 export interface OrderLine {
-  sku: number
+  sku: string
   quantity: number
   /** Product name at the time of ordering. */
   name: string
@@ -251,13 +258,13 @@ export interface BinAllocation {
 }
 
 export interface AllocatedLine {
-  sku: number
+  sku: string
   quantity: number
   bins: BinAllocation[]
 }
 
 export interface Shortage {
-  sku: number
+  sku: string
   requested: number
   /** Units available to promise when the order was checked. */
   available: number
@@ -266,7 +273,7 @@ export interface Shortage {
 /** Units re-reserved elsewhere after a short pick. */
 export interface OrderReplacement {
   replacement_id: string
-  sku: number
+  sku: string
   quantity: number
   /** "backordered" = no stock anywhere yet; "allocated" = re-reserved in `bins`. */
   status: "allocated" | "backordered"
@@ -330,7 +337,7 @@ export interface OrderSummary {
 // GET /api/services/inventory-service/backorders?limit=50   (oldest first)
 export interface Backorder {
   order_id: string
-  lines: { sku: number; quantity: number }[]
+  lines: { sku: string; quantity: number }[]
   placed_at: string
 }
 
@@ -345,7 +352,7 @@ export interface PickTask {
   order_id: string
   /** The tote on the picker's cart that this order's items go into. */
   tote_id: string
-  sku: number
+  sku: string
   bin_id: string
   /** Units the pick asked for. */
   quantity: number
@@ -436,7 +443,7 @@ export interface RecentPick {
   picker_id: string
   order_id: string
   tote_id: string
-  sku: number
+  sku: string
   bin_id: string
   quantity: number
   status: "picked" | "short"
@@ -454,7 +461,7 @@ export type CountStatus = "open" | "assigned" | "completed"
 
 export interface CountTask {
   count_id: string
-  sku: number
+  sku: string
   bin_id: string
   /** Why the count was raised. Only "short_pick" today. */
   reason: "short_pick"
@@ -529,7 +536,7 @@ export type CartonCode = "ENV" | "A" | "B" | "C" | "D" | "E" | "SIOC"
 export type PackJobStatus = "waiting" | "packing" | "packed"
 
 export interface ToteItem {
-  sku: number
+  sku: string
   /** Product name ("" if unknown). */
   name: string
   quantity: number
@@ -538,7 +545,7 @@ export interface ToteItem {
 }
 
 export interface PackedItem {
-  sku: number
+  sku: string
   name: string
   quantity: number
 }
@@ -737,7 +744,7 @@ export interface InboundCase {
   case_id: string
   truck_id: string
   shipment_id: number
-  sku: number
+  sku: string
   /** Units in the case. */
   quantity: number
   status: CaseStatus
@@ -787,7 +794,7 @@ export type ToteStatus = "waiting" | "stowing" | "done"
 export type ToteSource = "receive" | "restow"
 
 export interface StowToteItem {
-  sku: number
+  sku: string
   name: string
   receipt_id: string
   /** Units put in the tote. */
@@ -808,7 +815,7 @@ export interface BinLocation {
 }
 
 export interface StowSuggestion {
-  sku: number
+  sku: string
   name: string
   /** The bin to scan. */
   bin_id: string
@@ -820,7 +827,7 @@ export interface StowSuggestion {
 
 export interface StowProblem {
   problem_id: string
-  sku: number
+  sku: string
   name: string
   quantity: number
   reason: ProblemReason

@@ -12,6 +12,7 @@
 //!    That writes the receipt and publishes `ItemsReceived` (with the tote) and, for damaged
 //!    units, `ProblemReported`, all in one transaction. The tote goes on to stow.
 
+use common_events::Sku;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -81,7 +82,7 @@ pub struct Case {
     pub shipment_id: u64,
     /// Position in the trailer: cases come off in this order.
     pub seq: u32,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub status: CaseStatus,
     pub unloaded_by: Option<String>,
@@ -102,7 +103,7 @@ pub struct Receipt {
     #[serde(rename = "_id")]
     pub receipt_id: String,
     pub shipment_id: u64,
-    pub sku: u64,
+    pub sku: Sku,
     /// Every unit scanned, including any damaged.
     pub quantity: u32,
     /// Units found damaged and sent to Problem Solve.
@@ -183,6 +184,7 @@ pub fn routes(dock: Dock) -> Router {
         .route("/api/dock/doors", get(doors))
         .route("/api/dock/summary", get(summary))
         .route("/api/cases", get(list_cases))
+        .route("/api/cases/in-flight", get(in_flight))
         .route("/api/cases/claim", post(claim))
         .route("/api/cases/{case_id}", get(one_case))
         .route("/api/cases/{case_id}/receive", post(receive))
@@ -249,7 +251,7 @@ struct CaseRow {
     case_id: String,
     truck_id: String,
     shipment_id: u64,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     status: CaseStatus,
     unloaded_by: Option<String>,
@@ -326,7 +328,7 @@ async fn truck_row(dock: &Dock, truck: Truck) -> Result<TruckRow, ApiError> {
 
 #[derive(Deserialize)]
 struct ManifestCase {
-    sku: u64,
+    sku: Sku,
     quantity: u32,
 }
 
@@ -366,7 +368,6 @@ async fn arrive(State(dock): State<Dock>, Json(arrival): Json<Arrival>) -> Respo
             return Ok::<_, ApiError>((StatusCode::OK, existing));
         }
         let now = DateTime::now();
-        // Cases first: a truck is only listed once everything on it is.
         let cases: Vec<Case> = arrival
             .cases
             .iter()
@@ -389,12 +390,7 @@ async fn arrive(State(dock): State<Dock>, Json(arrival): Json<Arrival>) -> Respo
                 damaged: 0,
             })
             .collect();
-        // A retry after a partial failure replaces the cases rather than doubling them.
-        dock.cases()
-            .delete_many(doc! { "truck_id": &truck_id })
-            .await?;
-        dock.cases().insert_many(&cases).await?;
-        let mut truck = Truck {
+        let truck = Truck {
             truck_id: truck_id.clone(),
             shipment_id: arrival.shipment_id,
             status: TruckStatus::Yard,
@@ -406,34 +402,19 @@ async fn arrive(State(dock): State<Dock>, Json(arrival): Json<Arrival>) -> Respo
             docked_at: None,
             departed_at: None,
         };
-        for door in free_doors(&dock).await? {
-            truck.status = TruckStatus::Unloading;
-            truck.door = Some(door);
-            truck.docked_at = Some(now);
-            match dock.trucks().insert_one(&truck).await {
-                Ok(_) => break,
-                // Someone else took the door first; try the next.
-                Err(e) if is_duplicate_key(&e) && !already_arrived(&dock, &truck_id).await? => {
-                    continue
+        let mut attempt = 0;
+        let truck = loop {
+            attempt += 1;
+            match place_truck(&dock, truck.clone(), &cases).await {
+                Err(e) if e.is_transient() && attempt < ATTEMPTS => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20 * u64::from(attempt)))
+                        .await
                 }
-                Err(e) if is_duplicate_key(&e) => {
-                    let existing = dock.trucks().find_one(doc! { "_id": &truck_id }).await?;
-                    return Ok((StatusCode::OK, existing.unwrap_or(truck)));
-                }
+                Ok(Placed::AlreadyHere(existing)) => return Ok((StatusCode::OK, *existing)),
+                Ok(Placed::New(truck)) => break *truck,
                 Err(e) => return Err(e.into()),
             }
-        }
-        if dock
-            .trucks()
-            .find_one(doc! { "_id": &truck_id })
-            .await?
-            .is_none()
-        {
-            truck.status = TruckStatus::Yard;
-            truck.door = None;
-            truck.docked_at = None;
-            dock.trucks().insert_one(&truck).await?;
-        }
+        };
         tracing::info!(
             truck_id,
             shipment_id = truck.shipment_id,
@@ -453,12 +434,60 @@ async fn arrive(State(dock): State<Dock>, Json(arrival): Json<Arrival>) -> Respo
     }
 }
 
-async fn already_arrived(dock: &Dock, truck_id: &str) -> mongodb::error::Result<bool> {
-    Ok(dock
-        .trucks()
-        .find_one(doc! { "_id": truck_id })
-        .await?
-        .is_some())
+enum Placed {
+    New(Box<Truck>),
+    AlreadyHere(Box<Truck>),
+}
+
+/// Put an arriving truck at a free door if there is one, else in the yard. The truck and its
+/// cases are written in one transaction, and the truck id is unique: of two tries at the same
+/// arrival, one gets in and the other finds it there, so the cases are never added twice.
+async fn place_truck(dock: &Dock, mut truck: Truck, cases: &[Case]) -> Result<Placed, OutboxError> {
+    let mut spots: Vec<Option<String>> = free_doors(dock).await?.into_iter().map(Some).collect();
+    spots.push(None);
+    let now = truck.arrived_at;
+    for door in spots {
+        truck.status = if door.is_some() {
+            TruckStatus::Unloading
+        } else {
+            TruckStatus::Yard
+        };
+        truck.docked_at = door.as_ref().map(|_| now);
+        truck.door = door;
+        let mut uow = dock.outbox.begin().await?;
+        match dock
+            .trucks()
+            .insert_one(&truck)
+            .session(uow.session())
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_duplicate_key(&e) => {
+                uow.abort().await;
+                if let Some(existing) = dock
+                    .trucks()
+                    .find_one(doc! { "_id": &truck.truck_id })
+                    .await?
+                {
+                    return Ok(Placed::AlreadyHere(Box::new(existing)));
+                }
+                // Someone else took the door first; try the next.
+                continue;
+            }
+            Err(e) => {
+                uow.abort().await;
+                return Err(e.into());
+            }
+        }
+        dock.cases()
+            .insert_many(cases)
+            .session(uow.session())
+            .await?;
+        uow.commit().await?;
+        return Ok(Placed::New(Box::new(truck)));
+    }
+    // The yard always has room, so only a truck id that keeps clashing gets here.
+    Err(mongodb::error::Error::custom(format!("couldn't place truck {}", truck.truck_id)).into())
 }
 
 /// Doors with no truck at them, in door order.
@@ -714,7 +743,12 @@ struct ReceiverRequest {
     receiver_id: u64,
 }
 
-/// Give a receiver the case that's been waiting on the dock longest, or the one they have.
+/// A case claimed this long ago and still not received is offered to the next receiver:
+/// whoever had it has gone (it's longer than any break).
+const CLAIM_TIMEOUT_MS: i64 = 45 * 60 * 1000;
+
+/// Give a receiver the case that's been waiting on the dock longest, or the one they have. A
+/// case someone claimed over 45 minutes ago and hasn't received is up for grabs again.
 ///
 /// - 201 new, 200 resumed, 204 nothing on the dock.
 async fn claim(State(dock): State<Dock>, Json(request): Json<ReceiverRequest>) -> Response {
@@ -727,10 +761,15 @@ async fn claim(State(dock): State<Dock>, Json(request): Json<ReceiverRequest>) -
         {
             return Ok::<_, mongodb::error::Error>(Some((StatusCode::OK, mine)));
         }
+        let stale = DateTime::from_millis(DateTime::now().timestamp_millis() - CLAIM_TIMEOUT_MS);
         let claimed = dock
             .cases()
             .find_one_and_update(
-                doc! { "status": "on_dock" },
+                doc! { "$or": [
+                    { "status": "on_dock" },
+                    // Claimed, but left: the receiver went home mid-case.
+                    { "status": "receiving", "claimed_at": { "$lt": stale } },
+                ] },
                 doc! { "$set": {
                     "status": "receiving",
                     "receiver_id": receiver,
@@ -910,7 +949,7 @@ async fn try_receive(
     tracing::info!(
         case_id,
         receipt_id,
-        sku = case.sku,
+        sku = %case.sku,
         quantity = case.quantity,
         damaged,
         tote_id,
@@ -935,6 +974,38 @@ struct Summary {
     cases_received_last_hour: u64,
     units_received_last_hour: i64,
     oldest_on_dock_secs: Option<i64>,
+}
+
+/// Units of one SKU still on their way into the building.
+#[derive(Serialize)]
+struct InFlight {
+    sku: Sku,
+    units: i64,
+}
+
+/// `GET /api/cases/in-flight`: units per SKU in cases not yet received (on a truck, on the
+/// dock, or open at a receiving station). What suppliers have sent that isn't in a tote yet.
+async fn in_flight(State(dock): State<Dock>) -> ApiResult<Vec<InFlight>> {
+    let rows: Vec<Document> = dock
+        .cases()
+        .clone_with_type::<Document>()
+        .aggregate([
+            doc! { "$match": { "status": { "$in": ["on_truck", "on_dock", "receiving"] } } },
+            doc! { "$group": { "_id": "$sku", "units": { "$sum": { "$toLong": "$quantity" } } } },
+        ])
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(
+        rows.iter()
+            .filter_map(|d| {
+                Some(InFlight {
+                    sku: d.get_str("_id").ok()?.parse().ok()?,
+                    units: d.get_i64("units").ok()?,
+                })
+            })
+            .collect(),
+    ))
 }
 
 async fn summary(State(dock): State<Dock>) -> ApiResult<Summary> {

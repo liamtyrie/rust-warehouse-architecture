@@ -43,7 +43,7 @@ impl MessageHandler for ProductReplicaHandler {
         let result = self
             .products
             .replace_one(
-                doc! { "_id": sku as i64, "version": { "$lt": version as i64 } },
+                doc! { "_id": sku, "version": { "$lt": version as i64 } },
                 &product,
             )
             .upsert(true)
@@ -51,11 +51,11 @@ impl MessageHandler for ProductReplicaHandler {
 
         match result {
             Ok(_) => {
-                tracing::debug!(sku, version, "Product copy updated");
+                tracing::debug!(%sku, version, "Product copy updated");
                 Ok(())
             }
             Err(e) if is_duplicate_key(&e) => {
-                tracing::debug!(sku, version, "Ignoring stale product version");
+                tracing::debug!(%sku, version, "Ignoring stale product version");
                 Ok(())
             }
             Err(e) => Err(KafkaError::Handler(e.to_string())),

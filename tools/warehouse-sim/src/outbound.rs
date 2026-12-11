@@ -1,5 +1,6 @@
 //! Outbound: customers ordering, pickers, ICQA counters and packers.
 
+use common_events::Sku;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use crate::sim::{between, setback, vary, Ctx, Reply, Role, Stats};
 
 #[derive(Deserialize)]
 struct Product {
-    sku: u64,
+    sku: Sku,
     length_mm: i64,
     width_mm: i64,
     height_mm: i64,
@@ -26,12 +27,12 @@ struct Product {
 /// Products picked by popularity rank: the n-th is chosen about 1/n^exponent as often as
 /// the first.
 struct Ranked {
-    skus: Vec<u64>,
+    skus: Vec<Sku>,
     cumulative: Vec<f64>,
 }
 
 impl Ranked {
-    fn new(skus: Vec<u64>, exponent: f64) -> Self {
+    fn new(skus: Vec<Sku>, exponent: f64) -> Self {
         let mut total = 0.0;
         let cumulative = (1..=skus.len())
             .map(|rank| {
@@ -42,7 +43,7 @@ impl Ranked {
         Self { skus, cumulative }
     }
 
-    fn pick(&self, rng: &mut impl rand::Rng) -> Option<u64> {
+    fn pick(&self, rng: &mut impl rand::Rng) -> Option<Sku> {
         let total = *self.cumulative.last()?;
         let target = rng.random_range(0.0..total);
         let i = self.cumulative.partition_point(|c| *c < target);
@@ -50,7 +51,7 @@ impl Ranked {
     }
 
     /// Each product's share of picks.
-    fn shares(&self) -> impl Iterator<Item = (u64, f64)> + '_ {
+    fn shares(&self) -> impl Iterator<Item = (Sku, f64)> + '_ {
         let total = self.cumulative.last().copied().unwrap_or(1.0);
         let mut previous = 0.0;
         self.skus.iter().zip(&self.cumulative).map(move |(sku, c)| {
@@ -71,10 +72,10 @@ pub struct Popularity {
     /// Chance an order is for a large item.
     large_share: f64,
     /// Fridge freezers, washing machines...: offered with installation and recycling.
-    appliances: HashSet<u64>,
-    large_skus: HashSet<u64>,
+    appliances: HashSet<Sku>,
+    large_skus: HashSet<Sku>,
     /// Expected units a day, per product.
-    demand: Vec<(u64, f64)>,
+    demand: Vec<(Sku, f64)>,
 }
 
 impl Popularity {
@@ -93,13 +94,25 @@ impl Popularity {
             .filter(|p| p.category.as_deref() == Some("large_appliance"))
             .map(|p| p.sku)
             .collect();
-        let large_skus: HashSet<u64> = products.iter().filter(|p| is_large(p)).map(|p| p.sku).collect();
+        let large_skus: HashSet<Sku> = products
+            .iter()
+            .filter(|p| is_large(p))
+            .map(|p| p.sku)
+            .collect();
         let ordinary = Ranked::new(
-            products.iter().filter(|p| !is_large(p)).map(|p| p.sku).collect(),
+            products
+                .iter()
+                .filter(|p| !is_large(p))
+                .map(|p| p.sku)
+                .collect(),
             1.0,
         );
         let large = Ranked::new(
-            products.iter().filter(|p| is_large(p)).map(|p| p.sku).collect(),
+            products
+                .iter()
+                .filter(|p| is_large(p))
+                .map(|p| p.sku)
+                .collect(),
             0.5,
         );
         if ordinary.skus.is_empty() {
@@ -112,12 +125,17 @@ impl Popularity {
             (orders.large_items_per_day / per_day).clamp(0.0, 1.0)
         };
         let mean = |[lo, hi]: [u32; 2]| f64::from(lo + hi) / 2.0;
-        let ordinary_units = per_day * (1.0 - large_share) * mean(orders.lines) * mean(orders.units_per_line);
+        let ordinary_units =
+            per_day * (1.0 - large_share) * mean(orders.lines) * mean(orders.units_per_line);
         let large_units = per_day * large_share;
         let demand = ordinary
             .shares()
             .map(|(sku, share)| (sku, share * ordinary_units))
-            .chain(large.shares().map(|(sku, share)| (sku, share * large_units)))
+            .chain(
+                large
+                    .shares()
+                    .map(|(sku, share)| (sku, share * large_units)),
+            )
             .collect();
         Ok(Self {
             ordinary,
@@ -129,12 +147,12 @@ impl Popularity {
         })
     }
 
-    pub fn is_large(&self, sku: u64) -> bool {
+    pub fn is_large(&self, sku: Sku) -> bool {
         self.large_skus.contains(&sku)
     }
 
     /// Expected units sold a day, per product.
-    pub fn demand(&self) -> &[(u64, f64)] {
+    pub fn demand(&self) -> &[(Sku, f64)] {
         &self.demand
     }
 }
@@ -149,7 +167,9 @@ pub async fn customers(ctx: Ctx, popularity: Arc<Popularity>, areas: Option<Arc<
             let lines: Vec<serde_json::Value> = if rng.random_bool(popularity.large_share) {
                 // One large item; an appliance often with the crew fitting it and taking the
                 // old one away.
-                let sku = popularity.large.pick(&mut rng).unwrap_or_default();
+                let Some(sku) = popularity.large.pick(&mut rng) else {
+                    continue;
+                };
                 let mut services = Vec::new();
                 if popularity.appliances.contains(&sku) {
                     if rng.random_bool(orders.installation_rate) {
@@ -299,14 +319,14 @@ pub async fn picker(ctx: Ctx, n: u32) {
 #[derive(Deserialize)]
 struct Count {
     count_id: String,
-    sku: u64,
+    sku: Sku,
     bin_id: String,
     units_short: i64,
 }
 
 #[derive(Deserialize)]
 struct BinStock {
-    sku: u64,
+    sku: Sku,
     on_hand: i64,
 }
 
@@ -369,9 +389,9 @@ pub async fn counter(ctx: Ctx, n: u32) {
             )
             .await
         {
-            Reply::Ok(_) | Reply::Refused(StatusCode::CONFLICT, _) => {
-                Stats::add(&ctx.stats.counts, 1)
-            }
+            Reply::Ok(_) => Stats::add(&ctx.stats.counts, 1),
+            // Already counted, or someone else has it now: on to the next.
+            Reply::Refused(StatusCode::CONFLICT, _) => {}
             other => {
                 if !setback(&ctx, &me, "Couldn't submit a count", other).await {
                     return;

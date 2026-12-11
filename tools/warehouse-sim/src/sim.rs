@@ -23,6 +23,8 @@ pub const DAY: f64 = 86_400.0;
 pub struct Clock {
     speed: f64,
     origin: Instant,
+    /// When the simulation started, for measuring real time passed in live mode.
+    started: chrono::DateTime<Utc>,
     /// Seconds since midnight of day 1 when the simulation started.
     start: f64,
     day1: NaiveDate,
@@ -38,6 +40,7 @@ impl Clock {
         Self {
             speed,
             origin: Instant::now(),
+            started: now,
             start: start.unwrap_or_else(|| secs_of(local_time(now))),
             day1: local_date(now),
             live: start.is_none() && speed == 1.0,
@@ -68,9 +71,23 @@ impl Clock {
         days * DAY + secs_of(local_time(at))
     }
 
-    /// Simulated seconds from now until a real instant (negative if it's passed).
+    /// Simulated seconds from now until a real instant (negative if it's passed). In real time
+    /// that's simply the time between them, which stays right across the clocks changing.
     pub fn until(&self, at: chrono::DateTime<Utc>) -> f64 {
+        if self.live {
+            return (at - Utc::now()).num_milliseconds() as f64 / 1000.0;
+        }
         self.secs_at(at) - self.now()
+    }
+
+    /// Simulated seconds since the simulation started, never going backwards: in real time
+    /// it's measured on the UTC clock, so the clocks going back in October don't repeat an
+    /// hour (which `now()`, being local time, does).
+    fn elapsed(&self) -> f64 {
+        if self.live {
+            return (Utc::now() - self.started).num_milliseconds() as f64 / 1000.0;
+        }
+        self.origin.elapsed().as_secs_f64() * self.speed
     }
 
     /// The simulated date today.
@@ -113,11 +130,12 @@ impl Clock {
     /// Let `sim_secs` of simulated time pass. Returns false if the simulation is stopping.
     ///
     /// Long waits are slept in short steps against the clock, so a computer that goes to sleep
-    /// part-way (which pauses timers) catches up when it wakes rather than running late.
+    /// part-way (which pauses timers) catches up when it wakes rather than running late. Time
+    /// is measured as time passed, so a wait across the clocks changing is the right length.
     pub async fn wait(&self, sim_secs: f64) -> bool {
-        let until = self.now() + sim_secs.max(0.0);
+        let until = self.elapsed() + sim_secs.max(0.0);
         loop {
-            let left = (until - self.now()) / self.speed;
+            let left = (until - self.elapsed()) / self.speed;
             if left <= 0.0 {
                 return !self.stopping();
             }
@@ -326,8 +344,6 @@ pub struct Sim {
     pub clock: Clock,
     pub api: Api,
     pub stats: Stats,
-    /// What suppliers have sent that isn't in a bin yet.
-    pub pipeline: crate::supply::Pipeline,
 }
 
 pub type Ctx = Arc<Sim>;

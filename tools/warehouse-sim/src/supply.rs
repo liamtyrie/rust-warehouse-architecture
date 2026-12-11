@@ -5,8 +5,8 @@
 //! product somewhere between its reorder level and its target, so reorders start straight away
 //! and keep coming.
 
+use common_events::Sku;
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use rand::RngExt;
 use serde::Deserialize;
@@ -15,51 +15,40 @@ use serde_json::json;
 use crate::outbound::Popularity;
 use crate::sim::{Api, Reply};
 
-/// Units sent by suppliers that haven't reached a bin yet: on trucks, on the dock, in totes.
-/// Stowing (or sending to Problem Solve) takes them off; anything not accounted for within a
-/// day is forgotten, so damaged or lost units are reordered.
-#[derive(Default)]
-pub struct Pipeline {
-    /// (simulated time sent, sku, units still on their way), oldest first.
-    entries: Mutex<Vec<(f64, u64, u32)>>,
+#[derive(Deserialize)]
+struct InFlightRow {
+    sku: Sku,
+    units: i64,
 }
 
-const PIPELINE_SECS: f64 = 24.0 * 3600.0;
-
-impl Pipeline {
-    pub fn add(&self, now: f64, sku: u64, units: u32) {
-        self.entries.lock().unwrap().push((now, sku, units));
-    }
-
-    /// Units of `sku` that have arrived somewhere (a bin, or Problem Solve).
-    pub fn arrived(&self, sku: u64, mut units: u32) {
-        let mut entries = self.entries.lock().unwrap();
-        for entry in entries.iter_mut().filter(|e| e.1 == sku) {
-            let take = units.min(entry.2);
-            entry.2 -= take;
-            units -= take;
-            if units == 0 {
-                break;
-            }
+/// Units suppliers have sent that aren't on a shelf yet, per sku, as the building has them:
+/// cases not yet received (inbound) plus units waiting in totes (stow, including any Problem
+/// Solve sent back). Read fresh each time, so a restarted simulation doesn't order again what's
+/// already coming, and restowed units aren't counted twice. Damaged or lost units drop out and
+/// get reordered.
+pub async fn on_the_way(api: &Api, inbound: &str, stow: &str) -> Result<HashMap<Sku, u32>, String> {
+    let mut totals: HashMap<Sku, u32> = HashMap::new();
+    for (what, url) in [
+        ("cases in flight", format!("{inbound}/api/cases/in-flight")),
+        (
+            "totes in flight",
+            format!("{stow}/api/stow-totes/in-flight"),
+        ),
+    ] {
+        let rows: Vec<InFlightRow> = match api.get(&url).await {
+            Reply::Ok(rows) => rows,
+            other => return Err(describe(what, other)),
+        };
+        for row in rows {
+            *totals.entry(row.sku).or_default() += row.units.max(0) as u32;
         }
-        entries.retain(|e| e.2 > 0);
     }
-
-    /// Units on their way, per sku.
-    pub fn on_the_way(&self, now: f64) -> HashMap<u64, u32> {
-        let mut entries = self.entries.lock().unwrap();
-        entries.retain(|e| now - e.0 < PIPELINE_SECS);
-        let mut totals = HashMap::new();
-        for (_, sku, units) in entries.iter() {
-            *totals.entry(*sku).or_default() += units;
-        }
-        totals
-    }
+    Ok(totals)
 }
 
 #[derive(Deserialize)]
 struct StockRow {
-    sku: u64,
+    sku: Sku,
     on_hand: i64,
     reserved: i64,
 }
@@ -71,13 +60,13 @@ struct Backorder {
 
 #[derive(Deserialize)]
 struct BackorderLine {
-    sku: u64,
+    sku: Sku,
     quantity: i64,
 }
 
 /// Units available to sell, per sku: on the shelves, less what's reserved and what customers
 /// are already waiting for.
-pub async fn available(api: &Api, inventory: &str) -> Result<HashMap<u64, i64>, String> {
+pub async fn available(api: &Api, inventory: &str) -> Result<HashMap<Sku, i64>, String> {
     let rows: Vec<StockRow> = match api.get(&format!("{inventory}/api/stock?limit=500")).await {
         Reply::Ok(rows) => rows,
         other => return Err(describe("stock", other)),
@@ -89,7 +78,7 @@ pub async fn available(api: &Api, inventory: &str) -> Result<HashMap<u64, i64>, 
         Reply::Ok(rows) => rows,
         other => return Err(describe("backorders", other)),
     };
-    let mut available: HashMap<u64, i64> = rows
+    let mut available: HashMap<Sku, i64> = rows
         .into_iter()
         .map(|r| (r.sku, r.on_hand - r.reserved))
         .collect();
@@ -112,16 +101,16 @@ fn describe<T>(what: &str, reply: Reply<T>) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn order(
     popularity: &Popularity,
-    available: &HashMap<u64, i64>,
-    on_the_way: &HashMap<u64, u32>,
+    available: &HashMap<Sku, i64>,
+    on_the_way: &HashMap<Sku, u32>,
     reorder_days: f64,
     target_days: f64,
     max_products: usize,
     max_cases: u32,
-    case_size: impl Fn(u64) -> u32,
-) -> Vec<(u64, u32, u32)> {
+    case_size: impl Fn(Sku) -> u32,
+) -> Vec<(Sku, u32, u32)> {
     // (days of cover, sku, units short of target)
-    let mut low: Vec<(f64, u64, f64)> = popularity
+    let mut low: Vec<(f64, Sku, f64)> = popularity
         .demand()
         .iter()
         .filter(|(_, per_day)| *per_day > 0.0)
@@ -139,7 +128,11 @@ pub fn order(
         if cases_left == 0 {
             break;
         }
-        let per_case = if popularity.is_large(sku) { 1 } else { case_size(sku).max(1) };
+        let per_case = if popularity.is_large(sku) {
+            1
+        } else {
+            case_size(sku).max(1)
+        };
         let cases = ((short.max(1.0) / f64::from(per_case)).ceil() as u32).clamp(1, cases_left);
         cases_left -= cases;
         lines.push((sku, cases, per_case));
@@ -165,7 +158,8 @@ pub async fn restock(
     let (mut units, mut skus, mut short) = (0u64, 0usize, 0u64);
     for &(sku, per_day) in popularity.demand() {
         let days = rand::rng().random_range(reorder_days..=target_days);
-        let wanted = ((per_day * days).ceil() as u32).max(if popularity.is_large(sku) { 2 } else { 6 });
+        let wanted =
+            ((per_day * days).ceil() as u32).max(if popularity.is_large(sku) { 2 } else { 6 });
         let mut left = wanted;
         while left > 0 {
             match api
@@ -181,7 +175,12 @@ pub async fn restock(
                 }
                 Reply::Ok(p) => {
                     short += u64::from(left.max(p.no_space));
-                    tracing::warn!(sku, wanted, missing = left, "No room for all its opening stock");
+                    tracing::warn!(
+                        %sku,
+                        wanted,
+                        missing = left,
+                        "No room for all its opening stock"
+                    );
                     break;
                 }
                 other => return Err(describe(&format!("opening stock for {sku}"), other)),
@@ -189,23 +188,11 @@ pub async fn restock(
         }
         skus += 1;
     }
-    tracing::info!(products = skus, units, no_room_for = short, "Building stocked");
+    tracing::info!(
+        products = skus,
+        units,
+        no_room_for = short,
+        "Building stocked"
+    );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_pipeline_counts_what_is_on_its_way() {
-        let p = Pipeline::default();
-        p.add(0.0, 1, 10);
-        p.add(10.0, 1, 5);
-        p.add(10.0, 2, 3);
-        p.arrived(1, 12);
-        assert_eq!(p.on_the_way(20.0), HashMap::from([(1, 3), (2, 3)]));
-        // Forgotten after a day.
-        assert!(p.on_the_way(PIPELINE_SECS + 11.0).is_empty());
-    }
 }

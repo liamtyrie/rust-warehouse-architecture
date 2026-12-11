@@ -1,5 +1,6 @@
 //! HTTP API: packers claim orders and pack them; dashboards read the queue.
 
+use common_events::Sku;
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
@@ -78,14 +79,14 @@ async fn outbox_stats(State(outbox): State<Outbox>) -> ApiResult<OutboxStats> {
 
 #[derive(Serialize)]
 struct ItemRow {
-    sku: u64,
+    sku: Sku,
     name: String,
     quantity: u32,
 }
 
 #[derive(Serialize)]
 struct ToteItemRow {
-    sku: u64,
+    sku: Sku,
     name: String,
     quantity: u32,
     tote_id: String,
@@ -107,7 +108,7 @@ struct PackageRow {
 }
 
 impl PackageRow {
-    fn from_package(p: &Package, names: &HashMap<u64, String>) -> Self {
+    fn from_package(p: &Package, names: &HashMap<Sku, String>) -> Self {
         Self {
             package_id: Some(p.package_id.clone()),
             carton: p.carton.clone(),
@@ -124,7 +125,7 @@ impl PackageRow {
     }
 }
 
-fn items(items: &[PackedItem], names: &HashMap<u64, String>) -> Vec<ItemRow> {
+fn items(items: &[PackedItem], names: &HashMap<Sku, String>) -> Vec<ItemRow> {
     items
         .iter()
         .map(|i| ItemRow {
@@ -174,7 +175,7 @@ struct JobRow {
 }
 
 impl JobRow {
-    fn new(job: PackJob, packages: Vec<PackageRow>, names: &HashMap<u64, String>) -> Self {
+    fn new(job: PackJob, packages: Vec<PackageRow>, names: &HashMap<Sku, String>) -> Self {
         Self {
             items: job
                 .items
@@ -201,18 +202,17 @@ impl JobRow {
 
 async fn load_products(
     outbox: &Outbox,
-    skus: Vec<u64>,
-) -> Result<HashMap<u64, Product>, mongodb::error::Error> {
-    let ids: Vec<i64> = skus.into_iter().map(|s| s as i64).collect();
+    skus: Vec<Sku>,
+) -> Result<HashMap<Sku, Product>, mongodb::error::Error> {
     let found: Vec<Product> = products(outbox)
-        .find(doc! { "_id": { "$in": ids } })
+        .find(doc! { "_id": { "$in": skus } })
         .await?
         .try_collect()
         .await?;
     Ok(found.into_iter().map(|p| (p.sku, p)).collect())
 }
 
-fn names(products: &HashMap<u64, Product>) -> HashMap<u64, String> {
+fn names(products: &HashMap<Sku, Product>) -> HashMap<Sku, String> {
     products
         .iter()
         .map(|(sku, p)| (*sku, p.name.clone()))
@@ -220,7 +220,7 @@ fn names(products: &HashMap<u64, Product>) -> HashMap<u64, String> {
 }
 
 /// The recommended packages for a job, or the SKU we know nothing about.
-fn recommend(job: &PackJob, products: &HashMap<u64, Product>) -> Result<Vec<Planned>, u64> {
+fn recommend(job: &PackJob, products: &HashMap<Sku, Product>) -> Result<Vec<Planned>, Sku> {
     let mut units = Vec::with_capacity(job.units as usize);
     for item in &job.items {
         let product = products.get(&item.sku).ok_or(item.sku)?;
@@ -452,7 +452,12 @@ struct PackerRequest {
     packer_id: String,
 }
 
-/// Give a packer the oldest picked order, or the one they already have.
+/// An order claimed this long ago and still not packed is offered to the next packer: whoever
+/// had it has gone (it's longer than any break).
+const CLAIM_TIMEOUT_MS: i64 = 45 * 60 * 1000;
+
+/// Give a packer the oldest picked order, or the one they already have. An order someone
+/// claimed over 45 minutes ago and hasn't packed is up for grabs again.
 ///
 /// - 201 new, 200 resumed, 204 nothing to pack.
 async fn claim(State(outbox): State<Outbox>, Json(request): Json<PackerRequest>) -> Response {
@@ -468,9 +473,14 @@ async fn claim(State(outbox): State<Outbox>, Json(request): Json<PackerRequest>)
             return Ok::<_, mongodb::error::Error>(Some((StatusCode::OK, mine)));
         }
         // One document, updated atomically: two packers can't claim the same order.
+        let stale = DateTime::from_millis(DateTime::now().timestamp_millis() - CLAIM_TIMEOUT_MS);
         let claimed = jobs(&outbox)
             .find_one_and_update(
-                doc! { "status": "waiting" },
+                doc! { "$or": [
+                    { "status": "waiting" },
+                    // Claimed, but left: the packer went home mid-order.
+                    { "status": "packing", "claimed_at": { "$lt": stale } },
+                ] },
                 doc! { "$set": {
                     "status": "packing",
                     "packer_id": &packer_id,
@@ -496,14 +506,17 @@ async fn claim(State(outbox): State<Outbox>, Json(request): Json<PackerRequest>)
 enum Packed {
     Done(Box<PackJob>),
     NotFound,
+    /// Not claimed by this packer (unclaimed, or someone else's).
+    NotYours(Option<String>),
     Repacked,
-    UnknownProduct(u64),
+    UnknownProduct(Sku),
 }
 
 /// Pack the order into the recommended cartons, print the labels (carrier and tracking number
 /// per package) and publish `OrderPacked`, in one transaction.
 ///
-/// - 200 with the packed job; 404 unknown; 409 already packed; 422 a product we can't size.
+/// - 200 with the packed job; 404 unknown; 409 already packed, or not claimed by this packer;
+///   422 a product we can't size.
 async fn pack(
     State(outbox): State<Outbox>,
     Path(order_id): Path<String>,
@@ -533,6 +546,13 @@ async fn pack(
             format!("nothing to pack for {order_id}"),
         ),
         Ok(Packed::Repacked) => error(StatusCode::CONFLICT, "already packed"),
+        Ok(Packed::NotYours(None)) => {
+            error(StatusCode::CONFLICT, "claim this order before packing it")
+        }
+        Ok(Packed::NotYours(Some(other))) => error(
+            StatusCode::CONFLICT,
+            format!("{other} has this order now; claim another"),
+        ),
         Ok(Packed::UnknownProduct(sku)) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("no size or weight for SKU {sku} yet; can't choose a carton"),
@@ -555,6 +575,10 @@ async fn try_pack(outbox: &Outbox, order_id: &str, packer_id: &str) -> Result<Pa
         uow.abort().await;
         return Ok(Packed::Repacked);
     }
+    if job.status != JobStatus::Packing || job.packer_id.as_deref() != Some(packer_id) {
+        uow.abort().await;
+        return Ok(Packed::NotYours(job.packer_id));
+    }
     let found = load_products(outbox, job.items.iter().map(|i| i.sku).collect()).await?;
     let planned = match recommend(&job, &found) {
         Ok(planned) => planned,
@@ -572,7 +596,7 @@ async fn try_pack(outbox: &Outbox, order_id: &str, packer_id: &str) -> Result<Pa
     let now_bson = DateTime::from_millis(now.timestamp_millis());
     let packed = jobs(outbox)
         .find_one_and_update(
-            doc! { "_id": order_id, "status": { "$ne": "packed" } },
+            doc! { "_id": order_id, "status": "packing", "packer_id": packer_id },
             doc! { "$set": {
                 "status": "packed",
                 "packer_id": packer_id,

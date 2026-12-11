@@ -61,7 +61,7 @@ flowchart LR
     T3 --> problem[problem-solve-service] --> T4{{"problem-solve.resolved"}} --> stow
 
     stow --> T5{{"stow.item-stowed"}} --> inventory[inventory-service]
-    inventory --> T6{{"inventory.stock-level-changed"}}
+    inventory --> T6{{"inventory.stock-level-changed"}} --> stow
 ```
 
 **Orders out of the door.** An order is allocated stock, picked, packed and shipped. Large items go on to the two-person partner's hub. Short picks send ICQA to count the bin, and inventory corrects its books.
@@ -78,7 +78,6 @@ flowchart LR
 
     pick --> O3{{"picking.item-picked"}}
     O3 --> inventory
-    O3 --> stow[stow-service]
     pick --> O4{{"picking.order-progress"}}
     O4 --> order
     O4 --> pack[pack-service]
@@ -89,7 +88,6 @@ flowchart LR
     icqa --> O6{{"icqa.bin-counts"}} --> inventory
     inventory --> O7{{"inventory.stock-adjustments"}}
     O7 --> icqa
-    O7 --> stow
 
     pack --> O8{{"packing.order-packed"}}
     O8 --> order
@@ -130,26 +128,13 @@ sequenceDiagram
     Crew->>Hub: Stop delivered, installed, old one recycled
 ```
 
-### Inbound Service
-
-<img alt="inbound_service" width="640px" src="docs/images/inbound-service.png" />
-When products are delivered to the warehouse, these are scanned, which writes them to the database.
-
-This then processes the incoming stock, writes to the outbox table and the inbound table.
-
-Using Mongo Change Streams, we can wait for entries in the Outbox table, which will then create a message to send to the Inbound Shipments Outbox Service.
-
-The inbound shipments outbox service will then send an event in the fulfillment request topic, stating a product is waiting to be checked and fulfilled.
-
-Today trucks arrive at inbound doors, their cases are unloaded onto the dock, and receivers scan each case into a tote, either at the dashboard's Receive station or by the simulated staff of `warehouse-sim`. See [Receiving and stow](#receiving-and-stow).
-
 ### How the outbox works
 
 Every service follows the same shape, provided by the `common-outbox` crate:
 
 1. **Write.** Business state and the events describing it are written in **one MongoDB transaction** (`Outbox::begin` → writes → `UnitOfWork::publish` → `commit`). Either both are stored or neither is.
-2. **Relay.** An `OutboxRelay` publishes committed events to Kafka. A change stream wakes it immediately, and it polls every 5 s as a fallback. Each record is claimed with a 30 s lease, so a relay that crashes mid-publish never strands an event. Failed publishes back off exponentially and are marked `failed` after 10 attempts.
-3. **Consume.** Consumers handle each event inside a transaction that also records its `event_id` (`Outbox::begin_for_event`), so redelivered events are skipped. Offsets are committed only after success. Messages that keep failing go to `<topic>.dlq`.
+2. **Relay.** An `OutboxRelay` publishes committed events to Kafka. A change stream wakes it immediately, and it polls every 5 s as a fallback. Each record is claimed with a 30 s lease, so a relay that crashes mid-publish never strands an event. Failed publishes back off exponentially (up to 5 minutes between tries) and are never given up on: an event committed during a Kafka outage goes out when Kafka is back. Events with the same topic and key are published in the order they were written. The relay won't publish one while an earlier one for that key is still unsent, and it stops a pass at the first failure rather than skipping ahead. A record that has failed 10 times is counted as stuck in the outbox stats, so it shows on the dashboard.
+3. **Consume.** Consumers handle each event inside a transaction that also records its `event_id` (`Outbox::begin_for_event`), so redelivered events are skipped. Offsets are committed only after success. A handler error (MongoDB unreachable, say) is retried with backoff for up to `KAFKA_RETRY_MINUTES` (default 15), so a short outage delays messages instead of dead-lettering them. Receive errors while Kafka itself is down are summarised in the log rather than paused on, so consumers catch up within seconds once it's back. Messages that are malformed or rejected outright, or still failing after that, go to `<topic>.dlq`.
 
 Delivery is at-least-once end to end, and processing is effectively-once because consumers deduplicate.
 
@@ -172,7 +157,7 @@ sequenceDiagram
     K-->>C: Deliver (at least once)
     C->>C: Transaction: skip if its event_id is already recorded,<br/>else handle it and record the event_id
     C->>K: Commit the offset
-    Note over C,K: Keeps failing? It goes to topic.dlq
+    Note over C,K: Still failing after 15 minutes of retries? It goes to topic.dlq
 ```
 
 ### Repository layout
@@ -196,7 +181,7 @@ services/                  long-running processes
   pack-service/            picked totes → cartons chosen from product sizes → labels → OrderPacked
   ship-service/            packages onto carriers' trailers at the dock doors → departures → OrderShipped, TrailerDeparted
   delivery-service/        the two-person partner's hub: linehaul in, van routes by area, crews' stops, tracking
-  warehouse-api/           read-only backend for the dashboard; also serves it
+  warehouse-api/           backend and gateway for the dashboard; also serves it
 tools/
   warehouse-sim/           the whole building around the clock: trucks, staff on shifts, customers, vans
   warehouse-ops/           CLI: topic status and creation, dead-letter inspection, replay and skip
@@ -204,7 +189,7 @@ config/warehouse.toml      the site layout (one file per warehouse)
 config/warehouse-sim.toml  the simulation: clock, truck and order curves, shifts, breaks, task durations
 config/delivery.toml       large-item delivery: the hub, van capacity, and the areas' postcode districts
 seed/                      products.csv (catalog feed)
-deploy/compose/            local MongoDB replica set, Kafka, Schema Registry, Kafka UI, Zipkin
+deploy/compose/            local MongoDB replica set, Kafka, Kafka UI
 deploy/kind/               local Kubernetes: kind cluster, Kafka (Strimzi), MongoDB (operator), KEDA, up.sh
 deploy/helm/warehouse/     Helm chart for the services, setup Jobs and the simulation
 Dockerfile                 one image containing every service and tool
@@ -217,16 +202,16 @@ docs/                      diagrams
 | `catalog.product-details-changed` | catalog | stow, orders, packing (local product copies) |
 | `inbound.items-received` | inbound-relay (receive) | stow |
 | `stow.item-stowed` | stow | inventory |
-| `inventory.stock-level-changed` | inventory | (none yet) |
+| `inventory.stock-level-changed` | inventory | stow (bin space freed by picks, corrected by counts) |
 | `problem-solve.reported` | inbound-relay (receive), stow | problem solve |
 | `problem-solve.resolved` | problem solve | stow (restows) |
 | `orders.order-placed` | orders | inventory (allocation), shipping (delivery services and address) |
 | `inventory.order-allocations` | inventory | orders, picking |
-| `picking.item-picked` | picking | inventory (stock out, reservation released), stow (bin space freed) |
+| `picking.item-picked` | picking | inventory (stock out, reservation released) |
 | `picking.order-progress` | picking | orders, packing (picked orders join the pack queue) |
 | `picking.pick-exceptions` | picking | inventory (re-reserve short units), ICQA (raise a count) |
 | `icqa.bin-counts` | ICQA | inventory (hold the bin, then correct the books) |
-| `inventory.stock-adjustments` | inventory | stow (bin space corrected), ICQA (record the variance) |
+| `inventory.stock-adjustments` | inventory | ICQA (record the variance) |
 | `packing.order-packed` | packing | shipping (load trailers), orders |
 | `shipping.order-shipped` | shipping | orders |
 | `shipping.trailer-departed` | shipping | delivery (two-person trailers' manifests) |
@@ -239,19 +224,21 @@ Services never call each other. When one needs another's data, it keeps its own 
 
 Stock reaches a bin in four steps, each done by a person (at a dashboard station, or simulated):
 
-1. **A truck arrives** with a manifest of cases (`POST /api/trucks` on inbound-relay). It backs onto a free inbound door (`IN-01`…, `INBOUND_DOORS`, default 4) or waits in the **yard** until one frees up. A unique index on the door keeps two trucks from taking the same one.
+1. **A truck arrives** with a manifest of cases (`POST /api/trucks` on inbound-relay). It backs onto a free inbound door (`IN-01`…, `INBOUND_DOORS`, default 4) or waits in the **yard** until one frees up. A unique index on the door keeps two trucks from taking the same one. The truck and its cases are written in one transaction, so a retried arrival (same `truck_id`) finds the truck already there and never adds its cases twice.
 2. **Unloaders** pull its cases off one at a time onto the dock floor (`POST /api/trucks/{id}/unload`). When the last case is off, the truck leaves and the longest-waiting truck in the yard takes the door.
 3. **Receivers** take the case that's waited longest on the dock (`POST /api/cases/claim`), open it, scan its units into a **tote**, and set aside any damaged ones (`POST /api/cases/{id}/receive` with the tote's barcode and the damaged count). The receipt, `ItemsReceived` (naming the tote) and, for damaged units, `ProblemReported` are written in one transaction.
 4. **Stowers** take the tote that's waited longest (`POST /api/stow-totes/claim` on stow-service). Stow suggests a bin for the next item, chosen by the [put-away rules](#configuring-a-site), and **reserves the space** so two stowers are never sent to the same last bit of room. The stower walks there and scans the bin, then the item (`POST /api/stow-totes/{trip}/stow`). Only then is the put-away recorded and `ItemStowed` published, so inventory can sell it. A wrong bin or item is refused with what was expected. Then comes the next suggestion, until the tote is empty. Units no bin can take are reported to Problem Solve as they come up, and the station lists them as "take to Problem Solve".
 
 Physical totes are reused, so stow tracks each **trip** of a tote (filled at receive, emptied by a stower) separately. Only one trip per tote is open at a time. Units Problem Solve sends back for restow arrive in a tote of their own (`PS-…`) and go through the same stations.
 
+**Claimed work.** Receivers, stowers, packers and counters each claim one job at a time (a case, a tote, an order, a count). Only the person who claimed it can finish it (`409` for anyone else), and asking again returns the job they already have. A job claimed over 45 minutes ago and not finished is offered to the next person who asks, since whoever had it has gone (it's longer than any break). For a tote, that frees the bin space set aside for it. Pick lists aren't handed on: their totes are on the picker's cart.
+
 ### Problem Solve
 
 Some stock can't go straight from the dock to a bin. As in an Amazon building, it's taken to **Problem Solve**, where a person decides what happens to it:
 
 - **Damaged on arrival.** When a receiver opens a case, some units may be damaged. They're recorded on the receipt and reported to Problem Solve. The rest go into the tote for stow, all in the same transaction.
-- **Nowhere to put it.** When a stower reaches units that no bin can take, stow reports them: either the suitable bins are full (`no_space`), or no location in the layout could ever take the product (`no_compatible_location`). The report and the tote's update happen in one transaction, so no units are lost.
+- **Nowhere to put it.** When a stower reaches units that no bin can take, stow reports them: either the suitable bins are full (`no_space`), or no location in the layout could ever take the product (`no_compatible_location`). Units of a SKU stow has no product details for (`unknown_product`) are reported too, rather than blocking the stower's tote. The report and the tote's update happen in one transaction, so no units are lost.
 
 Each report opens a case in `problem-solve-service`. Cases are resolved from the dashboard's Problem Solve page, or with `POST /api/cases/{id}/resolve`:
 
@@ -270,12 +257,12 @@ received = stowed + waiting in totes + open in Problem Solve + resolved out of t
 
 ### Orders and allocation
 
-Outbound starts when a customer places an order. `order-service` accepts it over HTTP (`POST /api/orders`, what a website's checkout would call), checks its SKUs against its own copy of the catalog, and writes the order and `OrderPlaced` in one transaction. The client may supply the `order_id`, so a retried checkout returns the existing order (`200`) instead of creating a second one (`201`).
+Outbound starts when a customer places an order. `order-service` accepts it over HTTP (`POST /api/orders`, what a website's checkout would call), checks its SKUs against its own copy of the catalog, and writes the order and `OrderPlaced` in one transaction. An order has at most 50 lines and 1,000 units of any SKU, counting every line for that SKU together. The client may supply the `order_id`, so a retried checkout returns the existing order (`200`) instead of creating a second one (`201`).
 
 Inventory then **allocates** it: it reserves the stock in specific bins (most available first, so the order is picked from as few places as possible), which is what picking will work from next. Allocation is all-or-nothing per order:
 
 - **Everything is available:** `OrderAllocated`, listing the bins for each line. `reserved` goes up on those bins and SKUs, and `on_hand - reserved` is what's still available to promise.
-- **Anything is short:** `OrderBackordered`, with what was short. Nothing is reserved. Inventory keeps the request, and whenever a SKU is stowed it retries backorders containing that SKU, oldest first, in the same transaction as the stow.
+- **Anything is short:** `OrderBackordered`, with what was short. Nothing is reserved. Inventory keeps the request, and whenever a SKU is stowed it retries backorders containing that SKU, oldest first, in the same transaction as the stow. It works down the whole queue, so an older order that still can't be filled doesn't hide the newer ones behind it, and stops once the SKU has none left to promise (or after 500 tries, to keep the transaction bounded).
 
 Both answers go on one topic, keyed by order id, so the order service sees them in order. Reservations never promise the same unit twice: two allocations (or an allocation and a stow) for the same SKU write the same `sku_stock` document, so MongoDB rejects one transaction with a write conflict and it's retried against the new balance. Every reserved unit is accounted for:
 
@@ -290,7 +277,7 @@ reserved on each SKU = reserved across its bins = units in allocated orders
 Confirming a pick (`POST /api/pick-lists/{id}/picks`) publishes `ItemPicked`, and an order's last pick also publishes `OrderPicked`; the tote is then ready for pack. Then:
 
 - **Inventory** lowers `on_hand` and `reserved` together and writes a `pick` ledger entry.
-- **Stow** gives the bin back its volume and weight (and its bay's weight). Bins now count units per SKU, so when a SKU's last unit leaves a bin, the SKU leaves the bin's list too, freeing single-SKU locations such as pallets.
+- **Stow** gives the bin back its volume and weight (and its bay's weight), following inventory's `StockLevelChanged` for the pick. Each bin records the space each SKU's units took when they were stowed, and a pick gives back its share of that, so changing a product's size in the catalog can't make the bin's totals drift. Bins now count units per SKU, so when a SKU's last unit leaves a bin, the SKU leaves the bin's list too, freeing single-SKU locations such as pallets.
 - **Orders** move to `picking` when they're put on a pick list, then to `picked`.
 
 Allocation and picking events arrive on different topics, so the order service can see them out of order (for example, picked before allocated when it's catching up). Each event always records its details, and an order's status only ever moves forwards, so the result is the same in any order. Two pickers asking for work at the same moment conflict on the same orders; the loser retries after a short random wait and gets the next ones.
@@ -307,7 +294,9 @@ Sometimes a picker reaches a bin and it doesn't hold what the books say. They co
 
 - **Inventory** releases the missing units' reservation in that bin and reserves them again for the order, in other bins (`ReplacementAllocated`). If there's no stock to be had, the replacement waits (`ReplacementBackordered`). It's retried whenever stock of the SKU becomes available, ahead of new backorders, because its order is already partly picked.
 - **Picking** turns the replacement into new tasks. Once the order's part of the current list is done, the order goes back in the queue and its remaining units are picked into a second tote. The order is only `picked` (and `OrderPicked` lists every tote) when nothing is outstanding.
-- **ICQA** (inventory control and quality assurance) opens a count for the bin and SKU (`CountRequested`). Inventory puts the bin on hold, so nothing new is reserved there. Another short in the same place joins the open count. A counter claims it (`POST /api/counts/claim`), goes to the bin and counts **blind**: the count station never says how many to expect, so the count can't be biased. Submitting (`BinCounted`) makes inventory correct the bin's books to the count with an `adjustment` ledger entry, release the hold and retry anything waiting for the SKU. `StockAdjusted` then corrects stow's bin space, and ICQA records the variance (counted minus what the books said) and its accuracy.
+- **ICQA** (inventory control and quality assurance) opens a count for the bin and SKU (`CountRequested`). Inventory puts the bin on hold, so nothing new is reserved there. Another short in the same place joins the open count. A counter claims it (`POST /api/counts/claim`), goes to the bin and counts **blind**: the count station never says how many to expect, so the count can't be biased. Submitting (`BinCounted`) makes inventory correct the bin's books to the count with an `adjustment` ledger entry, release the hold and retry anything waiting for the SKU. Stow corrects its bin space from the same movement, and ICQA records the variance (counted minus what the books said) and its accuracy from `StockAdjusted`.
+
+  Picks and counts arrive on different topics, so inventory can hear of them in either order. It goes by when each happened in the building: a pick made before the count is already in the count, so if it turns up afterwards it only releases its reservation; a pick made after the count but recorded first stays off the books when the count is applied. A count older than the bin's last count changes nothing.
 
 The hold is a counter rather than a flag. A hold and its release travel on the same topic with the bin as key, so they're applied in order, and two counts of the same bin each hold it until they're done.
 
@@ -373,7 +362,7 @@ The hub's day is `[schedule]` in [`config/delivery.toml`](config/delivery.toml),
   | VAN-08 | Newcastle & Gateshead | NE1, NE3, NE4, NE6, NE8, NE9 |
   | ADHOC-01, ADHOC-02 | Ad hoc | overflow from any area |
 
-- **Planning.** delivery-service plans by itself at `plan_at` each evening, for the next day. If it was down then, it catches up when it's back, as long as that's before the first drop. `POST /api/routes/plan[?date=YYYY-MM-DD]` plans on demand: tomorrow by default, or today before the first drop. The parcels considered are those at the hub and those on a trailer on its way. Routes for that day that haven't left are planned again along with everything else (customers get their updated window), and a van whose route has left is busy. Each day planned is recorded (`plans`), which the dashboard shows. The planner is a pure function, unit-tested in [`planner.rs`](services/delivery-service/src/planner.rs):
+- **Planning.** delivery-service plans by itself at `plan_at` each evening, for the next day. If it was down then, it catches up when it's back, as long as that's before the first drop. `POST /api/routes/plan[?date=YYYY-MM-DD]` plans on demand: tomorrow by default, or today before the first drop. The parcels considered are those at the hub and those on a trailer on its way. Routes for that day that haven't left are planned again along with everything else (customers get their updated window), and a van whose route has left is busy. Each day planned is recorded (`plans`), which the dashboard shows. If parcels for tomorrow turn up after the evening plan (a late trailer), the scheduler plans again that evening, so they're not left for the day after. Planned routes from a day that has passed are released, and their parcels go back into the queue. The planner is a pure function, unit-tested in [`planner.rs`](services/delivery-service/src/planner.rs):
   1. Each parcel's postcode district gives its area, and so its van.
   2. Parcels for the same address (postcode and first line) are **one stop**, even across orders.
   3. The van takes its area's stops **oldest first while they fit**. The vans are 3.5-tonne Lutons, which carry appliances and the furniture too big for Amazon's own vans (wardrobes, bed frames, mattresses, sofas). A van fits by volume (20 m³ box, 80% usable), weight (1,200 kg), stops (30) and the length of the crew's day (`vans.max_route_hours`, 10: driving there and back plus the time at every door).
@@ -381,7 +370,7 @@ The hub's day is `[schedule]` in [`config/delivery.toml`](config/delivery.toml),
   5. The stops are put in order: nearest neighbour from the hub, then **2-opt**, which reverses any stretch of the round trip that makes it shorter, so a route never crosses itself. A stop's position is its district's centre plus a fixed offset derived from the full postcode, so the same address always plots in the same place.
   6. Each stop gets its road distance from the last one (straight line × 1.3), its driving time (45 km/h), and its time at the door: 10 minutes, plus 30 to install and 10 to disconnect and load the old appliance, when ordered.
   7. **Times.** Counting from the departure, each stop gets a planned arrival, and the customer a window: the earliest 4-hour window that holds the arrival with at least an hour to spare. The parcel's history says "Delivery booked for Thu 10 Dec between 12:00 and 16:00 (VAN-03, stop 5 of 22)".
-- **Routes.** A route is for one day (`delivery_date`), and a unique index gives each van one route a day. It is **planned**, then **out** (`POST /api/routes/{id}/start {"crew"}`), then **complete**. It can't start before its day, or while any of its parcels still hasn't reached the hub (`409`, saying how many). The crew reports each stop in order: `POST /api/routes/{id}/stops/{seq}/complete` with `{"outcome": "delivered", "installed": true, "recycled": true}` or `{"outcome": "failed", "reason": "no one home"}`. Only the next pending stop can be completed (`409` otherwise), and installed or recycled must have been ordered at that stop (`422`). A failed parcel goes back to the hub for the next plan, keeping its place in the queue ahead of newer arrivals. After three failed attempts (`timing.max_attempts`) it goes to exception, to be returned.
+- **Routes.** A route is for one day (`delivery_date`), and a unique index gives each van one route a day. It is **planned**, then **out** (`POST /api/routes/{id}/start {"crew"}`), then **complete**. It can only start on its day, or while any of its parcels still hasn't reached the hub (`409`, saying how many). The crew reports each stop in order: `POST /api/routes/{id}/stops/{seq}/complete` with `{"outcome": "delivered", "installed": true, "recycled": true}` or `{"outcome": "failed", "reason": "no one home"}`. Only the next pending stop can be completed (`409` otherwise), and installed or recycled must have been ordered at that stop (`422`). A failed parcel goes back to the hub for the next plan, keeping its place in the queue ahead of newer arrivals. After three failed attempts (`timing.max_attempts`) it goes to exception, to be returned.
 - **Tracking.** `GET /api/tracking/{tracking number or order id}` gives each parcel's status, its delivery day and window, its van, and its stop: "stop 23 of 31; the crew is on stop 19, 4 stops away, about 70 minutes". It also has the full scan history (left the building, arrived at the hub, on VAN-01's route as stop 3 of 12, out for delivery, delivered and installed). It shows the town and postcode only, never the full address. Minutes are worked out at the plan's pace, so they stay right whatever speed the simulation runs at.
 
 A parcel's life at the hub:
@@ -485,7 +474,9 @@ SIM_SPEED=60 SIM_START=06:00 SIM_HOURS=4 cargo run -p warehouse-sim   # four bus
 cargo run -p common-kafka --example print_topic -- stow.item-stowed
 ```
 
-**Starting over.** `warehouse-ops reset` lists every `warehouse_*` database, the warehouse's topics and its consumer groups; `--yes` removes them all (other groups on the broker, such as Schema Registry's, are left alone). Stop the services first, then run the setup commands, the catalog import and `warehouse-sim restock` again.
+**Tests.** `cargo test --workspace` runs the unit tests, which need nothing running. A few tests check behaviour that only shows against a real database (backorders beyond the first page, bin space after a product is resized, picks and counts arriving in either order). They're marked `#[ignore]` and need the compose MongoDB: `cargo test --workspace -- --ignored`. Each uses a `warehouse_test_*` database of its own and drops it afterwards. [CI](.github/workflows/ci.yml) runs formatting, clippy (warnings as errors) and every test including these, against a one-member MongoDB replica set, then type-checks and builds the dashboard and lints the Helm chart.
+
+**Starting over.** `warehouse-ops reset` lists every `warehouse_*` database, the warehouse's topics and its consumer groups; `--yes` removes them all (other groups on the broker are left alone). Stop the services first, then run the setup commands, the catalog import and `warehouse-sim restock` again.
 
 ```sh
 cargo run -p warehouse-ops -- reset          # what would be removed
@@ -496,13 +487,13 @@ cargo run -p warehouse-ops -- reset --yes    # remove it
 
 `warehouse-sim` runs the whole building, 24 hours a day, from one file, [`config/warehouse-sim.toml`](config/warehouse-sim.toml). Nothing is dumped in at once: every task takes realistic time, and the building follows the day.
 
-- **Real time.** By default the simulation runs on the actual UK clock (`clock.speed = 1`, `clock.start = "now"`). It agrees with the times the services stamp, and follows the clocks going forward and back. Durations are real ones (15 s to pull a case off a truck, 30 s to walk to the next pick, 40 s plus 6 s a unit to pack an order), and each task varies by ±30%. For a quick look, a higher speed runs from a start time (`SIM_SPEED=60 SIM_START=06:00` runs a day in 24 minutes). The building flows the same, but the services' own schedules (the 20:00 trunk, the 20:30 route plan) still follow the real clock. `clock.hours` stops it after that many hours.
+- **Real time.** By default the simulation runs on the actual UK clock (`clock.speed = 1`, `clock.start = "now"`). It agrees with the times the services stamp, and follows the clocks going forward and back. Waits are measured as time passed, so the night the clocks go back the building carries on rather than pausing for the repeated hour. Durations are real ones (15 s to pull a case off a truck, 30 s to walk to the next pick, 40 s plus 6 s a unit to pack an order), and each task varies by ±30%. For a quick look, a higher speed runs from a start time (`SIM_SPEED=60 SIM_START=06:00` runs a day in 24 minutes). The building flows the same, but the services' own schedules (the 20:00 trunk, the 20:30 route plan) still follow the real clock. `clock.hours` stops it after that many hours.
 - **The day's rhythm.** Customers order at a rate for each hour (`orders.per_hour`), quiet overnight and peaking in the evening, with a few best sellers and a long tail. Large items (over 23 kg or 1 m: appliances, wardrobes, beds, mattresses, sofas, benches) are ordered on their own, about `orders.large_items_per_day` (150) a day, which keeps the two-person partner's eight vans at around 10 to 30 drops each. Arrivals are random (Poisson), so they bunch up and thin out the way real ones do.
-- **Suppliers send what's selling.** Each product's demand (units a day) comes from the order model. A product is **reordered** when its stock (on the shelves, less what's reserved and what customers are waiting for, plus what's already on its way) falls below `inbound.reorder_days` (4) of demand, and topped up to `inbound.target_days` (10). Supplier trucks arrive at a rate for each hour (`inbound.trucks_per_hour`: mostly through the day and evening, a few at night), each bringing the products most in need, up to `max_cases_per_truck`. Each ordinary product comes in its own case size; large items come one per carton. So there's usually something on the dock to unbox and stow, and the building neither runs dry nor silts up.
+- **Suppliers send what's selling.** Each product's demand (units a day) comes from the order model. A product is **reordered** when its stock (on the shelves, less what's reserved and what customers are waiting for, plus what's already on its way: cases not yet received and units waiting in totes, read from the services each time, so a restarted simulation doesn't order again what's coming) falls below `inbound.reorder_days` (4) of demand, and topped up to `inbound.target_days` (10). Supplier trucks arrive at a rate for each hour (`inbound.trucks_per_hour`: mostly through the day and evening, a few at night), each bringing the products most in need, up to `max_cases_per_truck`. Each ordinary product comes in its own case size; large items come one per carton. So there's usually something on the dock to unbox and stow, and the building neither runs dry nor silts up.
 - **Opening stock.** `warehouse-sim restock` stocks an empty building as if it had been running a while: each product gets a random cover between its reorder level and its target (4 to 10 days of demand), so reorders start straight away and keep coming. It goes straight into bins, through stow-service's `POST /api/opening-stock` (which reserves the space and publishes `ItemStowed`, so inventory books it, the same as a stower's put-away).
 - **Staff on shifts.** `[[shifts]]` say how many unloaders, receivers, stowers, pickers, counters, packers and Problem Solve staff work each shift: Days 06:00–14:00, Lates 14:00–22:00 and Nights 22:00–06:00, so the building is never empty. When a shift ends, its extra workers finish the task in hand and go home, so queues build and drain as staffing changes.
 - **Breaks.** `[breaks]`: 15 minutes two hours into a shift, half an hour after four, 15 minutes after six. Staff go in three groups 20 minutes apart, so a station is never emptied (except where a role has only one person on the shift).
-- **Problem Solve.** Each shift's problem solvers work through the open cases, about 5 minutes each (`work.problem_case`). Stock that didn't fit goes back to stow once, and back to the supplier if it comes round again. Damaged stock is returned to the supplier, liquidated, donated or disposed of.
+- **Problem Solve.** Each shift's problem solvers work through the open cases, about 5 minutes each (`work.problem_case`). Stock that didn't fit goes back to stow, unless the same product bounced back from a restow in the last two hours, when it goes back to the supplier. Stock no location in the building could ever take goes straight back to the supplier. Damaged stock is returned to the supplier, liquidated, donated or disposed of.
 - **Things go wrong.** `work.damage_rate` of units are damaged when a case is opened, and `work.short_pick_rate` of picks come up short and send a counter to the bin.
 - **Large-item delivery** (`[delivery]`):
   - Customers get addresses in the delivery areas, weighted by each district's share in `config/delivery.toml`.
@@ -555,7 +546,7 @@ cd client && bun install && bun run dev # http://localhost:5173 (proxies /api to
 The dashboard talks only to `warehouse-api`:
 
 - `GET /api/overview` combines every service's `/readyz` and outbox backlog with Kafka topic, consumer-lag and dead-letter positions.
-- `/api/services/{service}/{path}` passes `GET`s and `POST`s through to that service's own `/api/{path}`. Each service serves these on its health port, alongside `/healthz` and `/readyz`, so each service still owns its data. The gateway holds no state: the stations' actions (claiming work, confirming a pick, submitting a count) go straight to the service that owns them.
+- `/api/services/{service}/{path}` passes `GET`s and `POST`s through to that service's own `/api/{path}`. Each service serves these on its health port, alongside `/healthz` and `/readyz`, so each service still owns its data. The gateway holds no state: the stations' actions (claiming work, confirming a pick, submitting a count) go straight to the service that owns them. POSTs must be `application/json`. Each path segment is passed on as one segment, so an encoded `..` or `?` can't reach anything outside the service's `/api`.
 
 ### Using the dashboard
 
@@ -724,7 +715,7 @@ The dock:
 
 #### Catalog
 
-Every product: SKU, name, size, weight, storage temperature, handling (fragile, hazmat) and the version of its details. Searchable by name or SKU.
+Every product: SKU and barcode, brand, model and variant, category, size, weight, storage temperature, handling (fragile, hazmat) and the version of its details. Searchable by brand, model, name, SKU or barcode. An import that lists a SKU twice uses the first row and skips the rest with a warning; otherwise both would become the same new version and the services' copies could disagree with the catalog.
 
 #### Kafka
 
@@ -752,8 +743,9 @@ Everything runs locally, but the services follow the conventions Kubernetes (or 
   | ship-service | 8100 |
   | delivery-service | 8101 |
 
+- **Local only by default.** Nothing here has logins, so every service listens on `127.0.0.1` (`BIND_ADDRESS`; the container image sets `0.0.0.0`), and the compose file publishes MongoDB, Kafka and the tools on `127.0.0.1` only. Every HTTP server refuses requests that would change something when the browser says they come from another site (`Sec-Fetch-Site`, or `Origin` against `Host`), so a page elsewhere can't use your browser to act on the warehouse. Reads, and clients that aren't browsers (curl, the simulation), are unaffected.
 - **Structured logs.** `LOG_FORMAT=json` writes one JSON object per line, for Loki, Elasticsearch or CloudWatch. Filter with `RUST_LOG` (default `info`).
-- **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`.
+- **Configuration through environment variables:** `MONGODB_URI`, `KAFKA_BROKERS`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_RETRY_MINUTES`, `BIND_ADDRESS`, `WAREHOUSE_CONFIG`, `CATALOG_CSV`. On Kubernetes, the site config is a ConfigMap mounted into the setup Jobs and every Deployment.
 
 ### Running on Kubernetes (kind)
 
@@ -799,14 +791,27 @@ Stow only puts a product where all of these hold:
 
 Units that could never fit anywhere, or that find every suitable location full, go to Problem Solve.
 
-On start-up, stow-service reconciles its bins with the layout:
+`stow-service setup` reconciles its bins with the layout (re-run it whenever the layout changes):
 
 - new bins are added;
 - changed labels and capacities are updated;
 - bins removed from the layout are deactivated, never deleted, and a warning is logged if they still hold stock.
 
-An invalid layout (bad ranges, duplicate bin IDs, unknown placeholders, zero capacity) stops the service at start-up.
+An invalid layout (bad ranges, duplicate bin IDs, unknown placeholders, zero capacity) fails `setup` before anything is changed, and pick-service (which reads the layout for its walking routes) won't start with one.
 
-Products come from [`seed/products.csv`](seed/products.csv), or set `CATALOG_CSV`. Restarting the catalog registers new products and publishes a new version of any that changed.
+Products come from [`seed/products.csv`](seed/products.csv), or set `CATALOG_CSV`. `catalog-service import` registers new products and publishes a new version of any that changed.
+
+The seed catalog is about 300 consumer-tech products of the kind a UK fulfilment centre ships: phones, tablets, laptops, TVs, audio, wearables, gaming, cameras, smart home, accessories, small appliances, and installable large appliances (fridge-freezers, washing machines, dishwashers, cookers). Each row has:
+
+| Column | Meaning |
+|---|---|
+| `sku` | ASIN-style ID: 10 digits or upper-case letters, e.g. `B0E4ADGGE5`. Every service, event and API uses this as the product's ID. |
+| `brand`, `model`, `variant` | Make, model and variant (storage, colour or size). |
+| `ean` | EAN-13 barcode. The import refuses a row with a wrong check digit. |
+| `name` | Full display name. |
+| `length_mm`, `width_mm`, `height_mm`, `weight_g` | Size and weight of the retail box. |
+| `temperature`, `hazmat_class`, `fragile`, `category` | Handling. `UN3480` marks loose lithium batteries and power banks; `UN3481` marks battery-first equipment such as power stations. Both go to the dangerous-goods cage. |
+
+The models are real products, but the ASINs and EANs are made up. The EANs use GS1's 200–299 range, which is reserved for internal use, so they can't clash with a real barcode. The order of the rows is the sales rank: `warehouse-sim` orders the first rows most often.
 
 Building needs `cmake` (`brew install cmake`) for librdkafka. Services connect to `mongodb://localhost:27017/?directConnection=true` and `localhost:9092` by default. Override these with `MONGODB_URI` and `KAFKA_BROKERS`.

@@ -3,11 +3,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderLine {
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
 }
 
@@ -25,7 +25,7 @@ pub enum DeliveryService {
 /// The delivery services a customer chose for one line of the order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineServices {
-    pub sku: u64,
+    pub sku: Sku,
     pub services: Vec<DeliveryService>,
 }
 
@@ -70,7 +70,6 @@ pub struct OrderPlaced {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_address: Option<Address>,
 }
-
 
 impl DomainEvent for OrderPlaced {
     const EVENT_TYPE: &'static str = "OrderPlaced";

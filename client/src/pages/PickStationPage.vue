@@ -38,7 +38,7 @@ import { fmt, pct } from '@/lib/format'
 import { shortId } from '@/lib/orders'
 
 const { names } = useProductNames()
-const nameOf = (sku: number) => names.value.get(sku) ?? `SKU ${sku}`
+const nameOf = (sku: string) => names.value.get(sku) ?? `SKU ${sku}`
 
 // ── Picker and list ─────────────────────────────────────────────────────────────────────────
 
@@ -131,11 +131,11 @@ function scan(code: string) {
   scanError.value = null
   const task = current.value
   if (!text || !task) return
-  if (text.toUpperCase() === task.bin_id.toUpperCase() || text === String(task.sku)) {
+  if (text.toUpperCase() === task.bin_id.toUpperCase() || text.toUpperCase() === task.sku) {
     pick(task)
     return
   }
-  scanError.value = /^\d+$/.test(text)
+  scanError.value = /^[0-9A-Z]{10}$/i.test(text)
     ? `That's SKU ${text}; this pick is SKU ${task.sku} (${nameOf(task.sku)}).`
     : `That's bin ${text.toUpperCase()}; this pick is from bin ${task.bin_id}.`
   focusScan()

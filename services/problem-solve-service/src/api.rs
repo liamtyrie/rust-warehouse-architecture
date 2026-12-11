@@ -1,5 +1,6 @@
 //! HTTP API: the case queue, and the one write in the dashboard: resolving a case.
 
+use common_events::Sku;
 use std::collections::BTreeMap;
 
 use axum::extract::{Path, Query, State};
@@ -19,10 +20,11 @@ use serde_json::json;
 
 use crate::model::{Case, CaseStatus};
 
-const REASONS: [ProblemReason; 3] = [
+const REASONS: [ProblemReason; 4] = [
     ProblemReason::Damaged,
     ProblemReason::NoSpace,
     ProblemReason::NoCompatibleLocation,
+    ProblemReason::UnknownProduct,
 ];
 const RESOLUTIONS: [Resolution; 5] = [
     Resolution::Restow,
@@ -65,7 +67,7 @@ struct CaseRow {
     reason: ProblemReason,
     detail: String,
     receipt_id: String,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     reported_at: String,
     resolution: Option<Resolution>,
@@ -98,7 +100,7 @@ impl From<Case> for CaseRow {
 struct ListParams {
     status: Option<CaseStatus>,
     /// Only cases for this SKU (what a scan station asks for).
-    sku: Option<u64>,
+    sku: Option<Sku>,
     limit: Option<i64>,
 }
 
@@ -114,7 +116,7 @@ async fn list(
     };
     let mut filter = doc! { "status": to_bson(&status)? };
     if let Some(sku) = params.sku {
-        filter.insert("sku", sku as i64);
+        filter.insert("sku", sku);
     }
     let found: Vec<Case> = cases(&outbox)
         .find(filter)
@@ -207,7 +209,7 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
 
 enum Resolved {
     /// The case (or the part split off from it) as resolved.
-    Done(Case),
+    Done(Box<Case>),
     /// Not open: already resolved, or never existed.
     NotOpen,
     /// More units than the case has open.
@@ -238,7 +240,7 @@ async fn resolve(
         }
     };
     match outcome {
-        Ok(Resolved::Done(case)) => Json(CaseRow::from(case)).into_response(),
+        Ok(Resolved::Done(case)) => Json(CaseRow::from(*case)).into_response(),
         Ok(Resolved::TooMany(open)) => error(
             StatusCode::BAD_REQUEST,
             format!("the case has only {open} unit(s) open"),
@@ -346,12 +348,12 @@ async fn try_resolve(
     tracing::info!(
         problem_id = case.problem_id,
         split_from = case.split_from,
-        sku = case.sku,
+        sku = %case.sku,
         quantity,
         resolution = ?request.resolution,
         "Case resolved"
     );
-    Ok(Resolved::Done(case))
+    Ok(Resolved::Done(Box::new(case)))
 }
 
 #[cfg(test)]
@@ -362,7 +364,15 @@ mod tests {
     #[test]
     fn wire_names_match_the_dashboard_contract() {
         let reasons: Vec<String> = REASONS.iter().map(name).collect();
-        assert_eq!(reasons, ["damaged", "no_space", "no_compatible_location"]);
+        assert_eq!(
+            reasons,
+            [
+                "damaged",
+                "no_space",
+                "no_compatible_location",
+                "unknown_product"
+            ]
+        );
         let resolutions: Vec<String> = RESOLUTIONS.iter().map(name).collect();
         assert_eq!(
             resolutions,

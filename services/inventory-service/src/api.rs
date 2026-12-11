@@ -3,6 +3,7 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
+use common_events::Sku;
 use common_outbox::{Outbox, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiResult, ListParams};
 use futures_util::TryStreamExt;
@@ -101,7 +102,7 @@ async fn summary(State(db): State<Database>) -> ApiResult<Summary> {
 
 #[derive(Serialize)]
 struct StockRow {
-    sku: u64,
+    sku: Sku,
     on_hand: i64,
     reserved: i64,
     bins: u64,
@@ -116,11 +117,12 @@ async fn stock(
     let mut filter = doc! { "on_hand": { "$gt": 0 } };
     if let Some(q) = params
         .query()
-        .filter(|q| q.chars().all(|c| c.is_ascii_digit()))
+        .filter(|q| q.chars().all(|c| c.is_ascii_alphanumeric()))
     {
+        // A prefix match on the id itself, so the index does the work.
         filter.insert(
-            "$expr",
-            doc! { "$regexMatch": { "input": { "$toString": "$_id" }, "regex": format!("^{q}") } },
+            "_id",
+            doc! { "$regex": format!("^{}", q.to_ascii_uppercase()) },
         );
     }
     let skus: Vec<SkuStock> = db
@@ -133,7 +135,7 @@ async fn stock(
         .await?;
 
     // How many bins hold each of these SKUs.
-    let ids: Vec<i64> = skus.iter().map(|s| s.sku as i64).collect();
+    let ids: Vec<Sku> = skus.iter().map(|s| s.sku).collect();
     let mut bins = std::collections::HashMap::new();
     let mut cursor = db
         .collection::<Document>("bin_stock")
@@ -143,8 +145,11 @@ async fn stock(
         ])
         .await?;
     while let Some(d) = cursor.try_next().await? {
-        if let (Ok(sku), Ok(n)) = (d.get_i64("_id"), d.get_i32("bins")) {
-            bins.insert(sku as u64, n as u64);
+        if let (Some(sku), Ok(n)) = (
+            d.get_str("_id").ok().and_then(|s| s.parse::<Sku>().ok()),
+            d.get_i32("bins"),
+        ) {
+            bins.insert(sku, n as u64);
         }
     }
 
@@ -164,7 +169,7 @@ async fn stock(
 #[derive(Serialize)]
 struct MovementRow {
     movement_id: String,
-    sku: u64,
+    sku: Sku,
     bin_id: String,
     delta: i64,
     reason: common_events::inventory::MovementReason,
@@ -202,7 +207,7 @@ async fn movements(
 
 #[derive(Serialize)]
 struct BackorderLine {
-    sku: u64,
+    sku: Sku,
     quantity: u32,
 }
 
@@ -249,7 +254,7 @@ async fn backorders(
 struct ReplacementRow {
     replacement_id: String,
     order_id: String,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     short_bin_id: String,
     requested_at: String,
@@ -285,7 +290,7 @@ async fn replacements(
 
 #[derive(Serialize)]
 struct BinStockRow {
-    sku: u64,
+    sku: Sku,
     on_hand: i64,
     reserved: i64,
     holds: i64,
@@ -310,11 +315,13 @@ async fn bin_stock(
     };
     Ok(Json(
         rows.iter()
-            .map(|d| BinStockRow {
-                sku: number(d, "sku") as u64,
-                on_hand: number(d, "on_hand"),
-                reserved: number(d, "reserved"),
-                holds: number(d, "holds"),
+            .filter_map(|d| {
+                Some(BinStockRow {
+                    sku: d.get_str("sku").ok()?.parse().ok()?,
+                    on_hand: number(d, "on_hand"),
+                    reserved: number(d, "reserved"),
+                    holds: number(d, "holds"),
+                })
             })
             .collect(),
     ))

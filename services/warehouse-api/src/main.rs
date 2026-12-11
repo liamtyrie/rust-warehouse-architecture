@@ -21,7 +21,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -130,39 +130,60 @@ async fn run() -> Result<(), BoxError> {
 }
 
 /// `GET`/`POST /api/services/{service}/{path}` → the same request to `{service}/api/{path}`,
-/// response passed through. POST bodies are forwarded as JSON.
+/// response passed through. POSTs must be JSON (`Content-Type: application/json`), which a
+/// page on another site can't send without the browser asking first; cross-site requests are
+/// refused before they get here (see `common_runtime::health`).
 async fn proxy(
     State(state): State<AppState>,
-    Path((service, path)): Path<(String, String)>,
+    Path((service, _)): Path<(String, String)>,
+    uri: Uri,
     RawQuery(query): RawQuery,
     method: Method,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(base) = state.base_url(&service) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("unknown service {service}") })),
-        )
-            .into_response();
+    let refuse = |status: StatusCode, error: String| {
+        (status, Json(json!({ "error": error }))).into_response()
     };
-    let mut url = format!("{base}/api/{path}");
-    if let Some(query) = query {
-        url.push('?');
-        url.push_str(&query);
-    }
+    let Some(base) = state.base_url(&service) else {
+        return refuse(StatusCode::NOT_FOUND, format!("unknown service {service}"));
+    };
+    // The path as sent, still encoded: the router's decoded copy would turn an id containing
+    // `/` (encoded as `%2F`) into two segments.
+    let raw = uri
+        .path()
+        .strip_prefix("/api/services/")
+        .and_then(|rest| rest.split_once('/'))
+        .map_or("", |(_, path)| path);
+    let Some(mut url) = upstream_url(base, raw) else {
+        return refuse(StatusCode::BAD_REQUEST, format!("bad path {raw:?}"));
+    };
+    url.set_query(query.as_deref());
+
     let request = if method == Method::POST {
+        let json = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+        if !json {
+            return refuse(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "POST bodies must be application/json".into(),
+            );
+        }
         state
             .http
-            .post(&url)
+            .post(url.clone())
             .header(header::CONTENT_TYPE, "application/json")
             .body(body)
     } else {
-        state.http.get(&url)
+        state.http.get(url.clone())
     };
     let response = match request.send().await {
         Ok(response) => response,
         Err(e) => {
-            tracing::debug!(url, "Proxy request failed: {e}");
+            tracing::debug!(%url, "Proxy request failed: {e}");
             return (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({ "error": format!("{service} is unreachable") })),
@@ -187,6 +208,44 @@ async fn proxy(
     }
 }
 
+/// `{base}/api/{path}`, for `path` as the client sent it (percent-encoded). Each segment is
+/// decoded and encoded again on its own, so an encoded `/`, `?` or `#` stays inside its segment,
+/// and `.` or `..` (however they're encoded) can't take a request outside the service's `/api`.
+fn upstream_url(base: &str, path: &str) -> Option<reqwest::Url> {
+    let segments: Vec<String> = path.split('/').map(percent_decode).collect::<Option<_>>()?;
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(base).ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .push("api")
+        .extend(segments);
+    Some(url)
+}
+
+/// `%XX` escapes decoded; `None` if one is malformed or the result isn't UTF-8.
+fn percent_decode(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +261,29 @@ mod tests {
             ]
         );
         assert!(parse_services("nope").is_err());
+    }
+
+    #[test]
+    fn upstream_paths_stay_under_api() {
+        let url = |path| upstream_url("http://x:1", path).map(|u| u.to_string());
+        assert_eq!(
+            url("cases/c-1/resolve").as_deref(),
+            Some("http://x:1/api/cases/c-1/resolve")
+        );
+        // An id with `/`, `?` or `#` in it stays one segment.
+        assert_eq!(
+            url("tracking/TBA%2F123").as_deref(),
+            Some("http://x:1/api/tracking/TBA%2F123")
+        );
+        assert_eq!(
+            url("cases/a%3Fb%23c").as_deref(),
+            Some("http://x:1/api/cases/a%3Fb%23c")
+        );
+        // No way out of /api, however it's spelled.
+        assert_eq!(url("../../healthz"), None);
+        assert_eq!(url("%2e%2e/healthz"), None);
+        assert_eq!(url("cases/./x"), None);
+        assert_eq!(url("cases//x"), None);
+        assert_eq!(url("cases/%zz"), None);
     }
 }

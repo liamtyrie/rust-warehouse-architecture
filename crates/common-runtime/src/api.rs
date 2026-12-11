@@ -1,4 +1,4 @@
-//! Helpers for the services' read-only `/api` routes (served next to the health endpoints).
+//! Helpers for the services' `/api` routes (served next to the health endpoints).
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

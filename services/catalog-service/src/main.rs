@@ -11,9 +11,10 @@
 //! Environment: `CATALOG_CSV` (product file), `HEALTH_PORT` (default 8091), plus the usual
 //! `MONGODB_URI`, `KAFKA_BROKERS`, `LOG_FORMAT`, `RUST_LOG`.
 
+use common_events::Sku;
 mod api;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -36,7 +37,18 @@ const DB_NAME: &str = "warehouse_catalog";
 /// One line of the product feed.
 #[derive(Debug, Deserialize)]
 struct ProductRow {
-    sku: u64,
+    sku: Sku,
+    /// Make, model and variant (storage, colour, size); any may be blank.
+    #[serde(default)]
+    brand: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    variant: Option<String>,
+    /// EAN-13 barcode; blank if unknown.
+    #[serde(default)]
+    ean: Option<String>,
+    /// Full display name, e.g. "Apple iPhone 16 Pro 256GB Desert Titanium".
     name: String,
     length_mm: u32,
     width_mm: u32,
@@ -54,9 +66,17 @@ struct ProductRow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Product {
     #[serde(rename = "_id")]
-    sku: u64,
+    sku: Sku,
     version: u64,
     name: String,
+    #[serde(default)]
+    brand: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    variant: Option<String>,
+    #[serde(default)]
+    ean: Option<String>,
     dimensions: Dimensions,
     weight_g: u32,
     temperature: Temperature,
@@ -72,7 +92,11 @@ impl Product {
         Self {
             sku: row.sku,
             version,
-            name: row.name,
+            name: row.name.trim().to_string(),
+            brand: text(row.brand),
+            model: text(row.model),
+            variant: text(row.variant),
+            ean: text(row.ean),
             dimensions: Dimensions {
                 length_mm: row.length_mm,
                 width_mm: row.width_mm,
@@ -80,12 +104,9 @@ impl Product {
             },
             weight_g: row.weight_g,
             temperature: row.temperature,
-            hazmat_class: row.hazmat_class.filter(|c| !c.trim().is_empty()),
+            hazmat_class: text(row.hazmat_class),
             fragile: row.fragile,
-            category: row
-                .category
-                .map(|c| c.trim().to_string())
-                .filter(|c| !c.is_empty()),
+            category: text(row.category),
             updated_at: DateTime::now(),
         }
     }
@@ -93,6 +114,10 @@ impl Product {
     /// Whether anything a consumer cares about differs (ignores version and timestamps).
     fn same_details(&self, other: &Product) -> bool {
         self.name == other.name
+            && self.brand == other.brand
+            && self.model == other.model
+            && self.variant == other.variant
+            && self.ean == other.ean
             && self.dimensions == other.dimensions
             && self.weight_g == other.weight_g
             && self.temperature == other.temperature
@@ -106,6 +131,10 @@ impl Product {
             sku: self.sku,
             version: self.version,
             name: self.name.clone(),
+            brand: self.brand.clone(),
+            model: self.model.clone(),
+            variant: self.variant.clone(),
+            ean: self.ean.clone(),
             dimensions: self.dimensions,
             weight_g: self.weight_g,
             temperature: self.temperature,
@@ -126,7 +155,33 @@ fn validate(row: &ProductRow) -> Result<(), String> {
     if row.name.trim().is_empty() {
         return Err("name is empty".into());
     }
+    if let Some(ean) = text(row.ean.clone()) {
+        if !valid_ean13(&ean) {
+            return Err(format!("{ean} is not a valid EAN-13 barcode"));
+        }
+    }
     Ok(())
+}
+
+/// A trimmed value, or `None` for a blank one.
+fn text(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// 13 digits whose last is the GS1 check digit: weights 1 and 3 alternating from the left.
+fn valid_ean13(ean: &str) -> bool {
+    let digits: Vec<u32> = ean.chars().filter_map(|c| c.to_digit(10)).collect();
+    if digits.len() != 13 || ean.len() != 13 {
+        return false;
+    }
+    let sum: u32 = digits[..12]
+        .iter()
+        .enumerate()
+        .map(|(i, d)| if i % 2 == 0 { *d } else { d * 3 })
+        .sum();
+    (10 - sum % 10) % 10 == digits[12]
 }
 
 #[derive(Debug, Default)]
@@ -135,6 +190,8 @@ struct SyncReport {
     updated: usize,
     unchanged: usize,
     invalid: usize,
+    /// Rows for a SKU an earlier row in the same file already gave.
+    duplicates: usize,
 }
 
 async fn sync_catalog(
@@ -142,7 +199,7 @@ async fn sync_catalog(
     products: &Collection<Product>,
     csv_path: &str,
 ) -> Result<SyncReport, BoxError> {
-    let existing: HashMap<u64, Product> = products
+    let existing: HashMap<Sku, Product> = products
         .find(Default::default())
         .await?
         .try_collect::<Vec<_>>()
@@ -153,6 +210,7 @@ async fn sync_catalog(
 
     let mut report = SyncReport::default();
     let mut reader = csv::Reader::from_path(csv_path)?;
+    let mut seen = HashSet::new();
 
     for (line, row) in reader.deserialize::<ProductRow>().enumerate() {
         let row = match row {
@@ -164,8 +222,19 @@ async fn sync_catalog(
             }
         };
         if let Err(reason) = validate(&row) {
-            tracing::warn!(sku = row.sku, "Skipping invalid product: {reason}");
+            tracing::warn!(sku = %row.sku, "Skipping invalid product: {reason}");
             report.invalid += 1;
+            continue;
+        }
+        // Two rows for one SKU would both become the same new version, and the services
+        // holding copies would keep whichever they saw first. The first row in the file wins.
+        if !seen.insert(row.sku) {
+            tracing::warn!(
+                sku = %row.sku,
+                line = line + 2,
+                "Skipping a second row for the same SKU; the first one is used"
+            );
+            report.duplicates += 1;
             continue;
         }
 
@@ -197,7 +266,7 @@ async fn save(
 ) -> OutboxResult<()> {
     let mut uow = outbox.begin().await?;
     products
-        .replace_one(mongodb::bson::doc! { "_id": product.sku as i64 }, product)
+        .replace_one(mongodb::bson::doc! { "_id": product.sku }, product)
         .upsert(true)
         .session(uow.session())
         .await?;
@@ -273,6 +342,7 @@ async fn import(csv: Option<String>) -> Result<(), BoxError> {
         updated = report.updated,
         unchanged = report.unchanged,
         invalid = report.invalid,
+        duplicates = report.duplicates,
         "Catalog synchronised (events will be published by the running service)"
     );
     Ok(())
@@ -321,4 +391,18 @@ async fn run() -> Result<(), BoxError> {
         ],
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_the_ean_check_digit() {
+        assert!(valid_ean13("4006381333931"));
+        assert!(valid_ean13("5000112637922"));
+        assert!(!valid_ean13("4006381333932"));
+        assert!(!valid_ean13("400638133393"));
+        assert!(!valid_ean13("40063813339３1"));
+    }
 }

@@ -17,7 +17,8 @@
 //! also polls on an interval as a safety net. Records are claimed with a time-limited lease, so a
 //! relay that crashes mid-publish does not strand records: once the lease expires another relay
 //! (or the same one after restart) picks them up again. Failed publishes back off exponentially
-//! and are parked as `failed` after a maximum number of attempts.
+//! and are retried until they go: an event is never dropped. Events for the same topic and key
+//! are published in the order they were written, even with several relays running.
 
 mod error;
 mod outbox;
@@ -25,7 +26,7 @@ mod record;
 mod relay;
 
 pub use error::{OutboxError, OutboxResult};
-pub use outbox::{is_duplicate_key, Outbox, OutboxStats, UnitOfWork};
+pub use outbox::{is_duplicate_key, Outbox, OutboxStats, UnitOfWork, STUCK_AFTER_ATTEMPTS};
 pub use record::{OutboxRecord, OutboxStatus};
 pub use relay::{OutboxRelay, RelayConfig};
 

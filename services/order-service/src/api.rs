@@ -1,5 +1,6 @@
 //! HTTP API: placing orders (what a website's checkout would call) and reading them back.
 
+use common_events::Sku;
 use std::collections::{BTreeMap, HashMap};
 
 use axum::extract::{Path, Query, State};
@@ -9,7 +10,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use common_events::catalog::LARGE_APPLIANCE;
 use common_events::inventory::{AllocatedLine, BinAllocation, Shortage};
-use common_events::orders::{Address, DeliveryService, LineServices, OrderLine as EventLine, OrderPlaced};
+use common_events::orders::{
+    Address, DeliveryService, LineServices, OrderLine as EventLine, OrderPlaced,
+};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
@@ -88,7 +91,7 @@ struct OrderRow {
 #[derive(Serialize)]
 struct ReplacementRow {
     replacement_id: String,
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     status: ReplacementStatus,
     bins: Option<Vec<BinAllocation>>,
@@ -208,7 +211,7 @@ async fn summary(State(outbox): State<Outbox>) -> ApiResult<Summary> {
 
 #[derive(Deserialize)]
 struct LineRequest {
-    sku: u64,
+    sku: Sku,
     quantity: u32,
     /// `installation` and/or `recycling`: large appliances only.
     #[serde(default)]
@@ -235,6 +238,11 @@ fn clean_address(address: Address) -> Result<Address, String> {
         .filter(|c| !c.is_whitespace())
         .collect::<String>()
         .to_uppercase();
+    // A postcode is plain letters and digits. Checking that first also makes the split below
+    // safe: on ASCII, a byte index is a character index (`É` would otherwise be cut in half).
+    if compact.is_empty() || !compact.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("{:?} isn't a UK postcode", address.postcode));
+    }
     let (outward, inward) = compact.split_at(compact.len().saturating_sub(3));
     let inward_ok = {
         let c: Vec<char> = inward.chars().collect();
@@ -285,6 +293,17 @@ async fn place(State(outbox): State<Outbox>, Json(request): Json<PlaceRequest>) 
         return error(
             StatusCode::BAD_REQUEST,
             format!("sku {}: quantity must be 1 to {MAX_QUANTITY}", bad.sku),
+        );
+    }
+    // Lines for the same SKU are merged into one, so the limit applies to the total too.
+    let mut totals: HashMap<Sku, u32> = HashMap::new();
+    for line in &request.lines {
+        *totals.entry(line.sku).or_default() += line.quantity;
+    }
+    if let Some((sku, total)) = totals.iter().find(|(_, total)| **total > MAX_QUANTITY) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            format!("sku {sku}: {total} units across its lines; at most {MAX_QUANTITY}"),
         );
     }
     let order_id = match request.order_id.map(|id| id.trim().to_string()) {
@@ -353,9 +372,9 @@ impl<E: Into<ApiError>> From<E> for PlaceError {
 /// Why an order was turned down.
 enum Rejected {
     /// SKUs the catalog doesn't know.
-    Unknown(Vec<u64>),
+    Unknown(Vec<Sku>),
     /// Delivery services asked for on products that aren't large appliances.
-    NoServices(Vec<u64>),
+    NoServices(Vec<Sku>),
 }
 
 async fn try_place(
@@ -366,8 +385,8 @@ async fn try_place(
     address: Option<Address>,
 ) -> Result<Result<Order, Rejected>, PlaceError> {
     // One line per SKU, in the order first seen; services asked for on any of its lines.
-    let mut lines: Vec<(u64, u32)> = Vec::new();
-    let mut services: HashMap<u64, Vec<DeliveryService>> = HashMap::new();
+    let mut lines: Vec<(Sku, u32)> = Vec::new();
+    let mut services: HashMap<Sku, Vec<DeliveryService>> = HashMap::new();
     for line in requested {
         match lines.iter_mut().find(|(sku, _)| *sku == line.sku) {
             Some((_, quantity)) => *quantity += line.quantity,
@@ -381,8 +400,8 @@ async fn try_place(
         }
     }
 
-    let skus: Vec<i64> = lines.iter().map(|(sku, _)| *sku as i64).collect();
-    let products: HashMap<u64, ProductName> = outbox
+    let skus: Vec<Sku> = lines.iter().map(|(sku, _)| *sku).collect();
+    let products: HashMap<Sku, ProductName> = outbox
         .database()
         .collection::<ProductName>("products")
         .find(doc! { "_id": { "$in": skus } })
@@ -392,11 +411,11 @@ async fn try_place(
         .into_iter()
         .map(|p| (p.sku, p))
         .collect();
-    let names: HashMap<u64, String> = products
+    let names: HashMap<Sku, String> = products
         .iter()
         .map(|(sku, p)| (*sku, p.name.clone()))
         .collect();
-    let unknown: Vec<u64> = lines
+    let unknown: Vec<Sku> = lines
         .iter()
         .map(|(sku, _)| *sku)
         .filter(|sku| !names.contains_key(sku))
@@ -404,7 +423,7 @@ async fn try_place(
     if !unknown.is_empty() {
         return Ok(Err(Rejected::Unknown(unknown)));
     }
-    let mut not_appliances: Vec<u64> = services
+    let mut not_appliances: Vec<Sku> = services
         .keys()
         .copied()
         .filter(|sku| products[sku].category.as_deref() != Some(LARGE_APPLIANCE))
@@ -514,9 +533,25 @@ mod tests {
         let ok = clean_address(address("ts18 1ab")).unwrap();
         assert_eq!(ok.postcode, "TS18 1AB");
         assert_eq!(ok.name, "Jo Bloggs");
-        assert_eq!(clean_address(address("NE16AB")).unwrap().postcode, "NE1 6AB");
-        assert_eq!(clean_address(address("dh1 3le")).unwrap().postcode, "DH1 3LE");
-        for bad in ["", "TS5", "12345", "TS5 AAB", "T 6AB", "TS5Q 6AB!"] {
+        assert_eq!(
+            clean_address(address("NE16AB")).unwrap().postcode,
+            "NE1 6AB"
+        );
+        assert_eq!(
+            clean_address(address("dh1 3le")).unwrap().postcode,
+            "DH1 3LE"
+        );
+        for bad in [
+            "",
+            "TS5",
+            "12345",
+            "TS5 AAB",
+            "T 6AB",
+            "TS5Q 6AB!",
+            "xé12",
+            "TS5 6ÀB",
+            "NE1 6A\u{0}",
+        ] {
             assert!(clean_address(address(bad)).is_err(), "{bad}");
         }
     }

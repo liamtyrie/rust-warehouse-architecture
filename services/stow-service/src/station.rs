@@ -1,6 +1,7 @@
 //! HTTP API for stow stations: stowers claim totes and empty them into the bins stow
 //! suggests; dashboards read the queue.
 
+use common_events::Sku;
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
@@ -24,6 +25,7 @@ pub fn routes(handler: StowHandler) -> Router {
     Router::new()
         .route("/api/stow-totes", get(list))
         .route("/api/stow-totes/claim", post(claim))
+        .route("/api/stow-totes/in-flight", get(in_flight))
         .route("/api/stow-totes/{trip_id}", get(one))
         .route("/api/stow-totes/{trip_id}/stow", post(stow))
         .route("/api/stowing/summary", get(summary))
@@ -78,7 +80,7 @@ where
 
 #[derive(Serialize)]
 struct ItemRow {
-    sku: u64,
+    sku: Sku,
     name: String,
     receipt_id: String,
     received: u32,
@@ -99,7 +101,7 @@ struct Location {
 
 #[derive(Serialize)]
 struct SuggestionRow {
-    sku: u64,
+    sku: Sku,
     name: String,
     bin_id: String,
     quantity: u32,
@@ -109,7 +111,7 @@ struct SuggestionRow {
 #[derive(Serialize)]
 struct ProblemRow {
     problem_id: String,
-    sku: u64,
+    sku: Sku,
     name: String,
     quantity: u32,
     reason: common_events::problem_solve::ProblemReason,
@@ -137,12 +139,11 @@ struct ToteRow {
 
 async fn names(
     handler: &StowHandler,
-    skus: Vec<u64>,
-) -> mongodb::error::Result<HashMap<u64, String>> {
-    let ids: Vec<i64> = skus.into_iter().map(|s| s as i64).collect();
+    skus: Vec<Sku>,
+) -> mongodb::error::Result<HashMap<Sku, String>> {
     let found: Vec<ProductReplica> = handler
         .products()
-        .find(doc! { "_id": { "$in": ids } })
+        .find(doc! { "_id": { "$in": skus } })
         .await?
         .try_collect()
         .await?;
@@ -175,7 +176,7 @@ async fn rows(handler: &StowHandler, totes: Vec<StowTote>) -> Result<Vec<ToteRow
             .map(|b| (b.id.clone(), b))
             .collect()
     };
-    let name = |sku: u64| names.get(&sku).cloned().unwrap_or_default();
+    let name = |sku: Sku| names.get(&sku).cloned().unwrap_or_default();
     Ok(totes
         .into_iter()
         .map(|t| ToteRow {
@@ -295,7 +296,7 @@ struct StowerRequest {
 /// - 201 new, 200 resumed, 204 nothing to stow, 503 a product's details haven't arrived yet.
 #[derive(Deserialize)]
 struct OpeningStockRequest {
-    sku: u64,
+    sku: Sku,
     quantity: u32,
 }
 
@@ -319,13 +320,20 @@ async fn opening_stock(
     .await;
     match result {
         Ok(placed) => Json(placed).into_response(),
-        Err(StowError::UnknownProduct(sku)) => {
-            error(StatusCode::UNPROCESSABLE_ENTITY, format!("unknown sku {sku}"))
-        }
+        Err(StowError::UnknownProduct(sku)) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("unknown sku {sku}"),
+        ),
         Err(e) => ApiError::from(e.to_string()).into_response(),
     }
 }
 
+/// A tote claimed this long ago and still not finished is offered to the next stower: whoever
+/// had it has gone (it's longer than any break).
+const CLAIM_TIMEOUT_MS: i64 = 45 * 60 * 1000;
+
+/// Give a stower the oldest waiting tote, or the one they already have. A tote someone claimed
+/// over 45 minutes ago and hasn't finished is up for grabs again, suggestion and all.
 async fn claim(State(handler): State<StowHandler>, Json(request): Json<StowerRequest>) -> Response {
     let stower_id = match valid_stower(&request.stower_id) {
         Ok(id) => id,
@@ -339,10 +347,16 @@ async fn claim(State(handler): State<StowHandler>, Json(request): Json<StowerReq
         {
             return Ok::<_, mongodb::error::Error>(Some((StatusCode::OK, mine)));
         }
+        let stale = DateTime::from_millis(DateTime::now().timestamp_millis() - CLAIM_TIMEOUT_MS);
         let claimed = handler
             .totes()
             .find_one_and_update(
-                doc! { "status": "waiting" },
+                doc! { "$or": [
+                    { "status": "waiting" },
+                    // Claimed, but left: the stower went home mid-tote, holding the bin
+                    // space suggested for it. The next stower carries on from there.
+                    { "status": "stowing", "claimed_at": { "$lt": stale } },
+                ] },
                 doc! { "$set": {
                     "status": "stowing",
                     "stower_id": &stower_id,
@@ -395,7 +409,7 @@ struct StowRequest {
     /// The bin the stower scanned.
     bin_id: String,
     /// The item the stower scanned.
-    sku: u64,
+    sku: Sku,
 }
 
 enum Stowed {
@@ -404,7 +418,7 @@ enum Stowed {
     NotYours,
     NothingToStow,
     WrongBin(String),
-    WrongItem(u64),
+    WrongItem(Sku),
 }
 
 /// Confirm the suggested put-away: the stower scanned the suggested bin and the item. Records
@@ -446,7 +460,7 @@ async fn try_stow(
     trip_id: &str,
     stower_id: &str,
     bin_id: &str,
-    sku: u64,
+    sku: Sku,
 ) -> Result<Stowed, StowError> {
     let mut uow = handler.outbox().begin().await?;
     let Some(tote) = handler
@@ -491,6 +505,44 @@ struct Summary {
     totes_done_last_hour: u64,
     units_to_problem_solve_last_hour: i64,
     oldest_waiting_secs: Option<i64>,
+}
+
+/// Units of one SKU waiting in totes.
+#[derive(Serialize)]
+struct InFlight {
+    sku: Sku,
+    units: i64,
+}
+
+/// `GET /api/stow-totes/in-flight`: units per SKU still to stow, in totes waiting for a stower
+/// or being stowed (including units Problem Solve sent back).
+async fn in_flight(State(handler): State<StowHandler>) -> ApiResult<Vec<InFlight>> {
+    let rows: Vec<Document> = handler
+        .outbox()
+        .database()
+        .collection::<Document>("stow_totes")
+        .aggregate([
+            doc! { "$match": { "status": { "$in": ["waiting", "stowing"] } } },
+            doc! { "$unwind": "$items" },
+            doc! { "$match": { "items.remaining": { "$gt": 0 } } },
+            doc! { "$group": {
+                "_id": "$items.sku",
+                "units": { "$sum": { "$toLong": "$items.remaining" } },
+            } },
+        ])
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(
+        rows.iter()
+            .filter_map(|d| {
+                Some(InFlight {
+                    sku: d.get_str("_id").ok()?.parse().ok()?,
+                    units: d.get_i64("units").ok()?,
+                })
+            })
+            .collect(),
+    ))
 }
 
 async fn summary(State(handler): State<StowHandler>) -> ApiResult<Summary> {

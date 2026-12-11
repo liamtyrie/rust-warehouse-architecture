@@ -29,7 +29,9 @@ impl PickPath {
             *seen.entry(key).or_insert(next)
         }
         let (mut floors, mut zones, mut aisles, mut bays, mut shelves) = Default::default();
-        let mut keyed: Vec<((usize, usize, usize, i64, usize), &str)> = bins
+        // Walk order: floor, zone, aisle, bay (signed for the aisle's direction), shelf.
+        type WalkKey = (usize, usize, usize, i64, usize);
+        let mut keyed: Vec<(WalkKey, &str)> = bins
             .iter()
             .map(|b| {
                 let floor = index(&mut floors, b.floor.clone());

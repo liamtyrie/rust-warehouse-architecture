@@ -90,7 +90,7 @@ impl ServicesIntake {
             self.dock
                 .packages
                 .update_many(
-                    doc! { "order_id": &placed.order_id, "skus": line.sku as i64 },
+                    doc! { "order_id": &placed.order_id, "skus": line.sku },
                     doc! { "$addToSet": { "services": { "$each": to_bson(&line.services)? } } },
                 )
                 .await?;

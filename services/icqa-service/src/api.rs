@@ -8,6 +8,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use common_events::icqa::{BinCounted, CountReason};
 use common_events::EventEnvelope;
+use common_events::Sku;
 use common_outbox::{Outbox, OutboxError, OutboxStats};
 use common_runtime::api::{iso, seconds_ago, ApiError, ApiResult};
 use futures_util::TryStreamExt;
@@ -49,7 +50,7 @@ async fn outbox_stats(State(outbox): State<Outbox>) -> ApiResult<OutboxStats> {
 #[derive(Serialize)]
 struct CountRow {
     count_id: String,
-    sku: u64,
+    sku: Sku,
     bin_id: String,
     reason: CountReason,
     status: CountStatus,
@@ -141,7 +142,12 @@ struct ClaimRequest {
     counter_id: String,
 }
 
-/// Give a counter the oldest open count, or the one they already have.
+/// A count claimed this long ago and still not submitted is offered to the next counter:
+/// whoever had it has gone (it's longer than any break).
+const CLAIM_TIMEOUT_MS: i64 = 45 * 60 * 1000;
+
+/// Give a counter the oldest open count, or the one they already have. A count someone
+/// claimed over 45 minutes ago and hasn't submitted is up for grabs again.
 ///
 /// - 201 new, 200 resumed, 204 nothing to count.
 async fn claim(State(outbox): State<Outbox>, Json(request): Json<ClaimRequest>) -> Response {
@@ -157,9 +163,14 @@ async fn claim(State(outbox): State<Outbox>, Json(request): Json<ClaimRequest>) 
             return Ok::<_, mongodb::error::Error>(Some((StatusCode::OK, mine)));
         }
         // One document, updated atomically: two counters can't claim the same count.
+        let stale = DateTime::from_millis(DateTime::now().timestamp_millis() - CLAIM_TIMEOUT_MS);
         let claimed = counts(&outbox)
             .find_one_and_update(
-                doc! { "status": "open" },
+                doc! { "$or": [
+                    { "status": "open" },
+                    // Claimed, but left: the counter went home mid-count.
+                    { "status": "assigned", "assigned_at": { "$lt": stale } },
+                ] },
                 doc! { "$set": {
                     "status": "assigned",
                     "counter_id": &counter_id,
@@ -194,6 +205,8 @@ enum Submitted {
     Done(Box<CountTask>),
     NotFound,
     AlreadyCounted,
+    /// Not claimed by this counter (unclaimed, or someone else's).
+    NotYours(Option<String>),
 }
 
 /// Record a count and publish `BinCounted`, in one transaction. Inventory corrects its books
@@ -229,6 +242,14 @@ async fn submit(
         Ok(Submitted::Done(count)) => Json(CountRow::from(*count)).into_response(),
         Ok(Submitted::NotFound) => error(StatusCode::NOT_FOUND, format!("no count {count_id}")),
         Ok(Submitted::AlreadyCounted) => error(StatusCode::CONFLICT, "already counted"),
+        Ok(Submitted::NotYours(None)) => error(
+            StatusCode::CONFLICT,
+            "claim this count before submitting it",
+        ),
+        Ok(Submitted::NotYours(Some(other))) => error(
+            StatusCode::CONFLICT,
+            format!("{other} has this count now; claim another"),
+        ),
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -252,11 +273,15 @@ async fn try_submit(
         uow.abort().await;
         return Ok(Submitted::AlreadyCounted);
     }
+    if count.status != CountStatus::Assigned || count.counter_id.as_deref() != Some(counter_id) {
+        uow.abort().await;
+        return Ok(Submitted::NotYours(count.counter_id));
+    }
     let now = Utc::now();
     let now_bson = DateTime::from_millis(now.timestamp_millis());
     let updated = counts(outbox)
         .find_one_and_update(
-            doc! { "_id": count_id, "status": { "$ne": "completed" } },
+            doc! { "_id": count_id, "status": "assigned", "counter_id": counter_id },
             doc! {
                 "$set": {
                     "status": "completed",
@@ -287,7 +312,7 @@ async fn try_submit(
     tracing::info!(
         count_id,
         bin_id = count.bin_id,
-        sku = count.sku,
+        sku = %count.sku,
         counted,
         counter_id,
         "Counted"

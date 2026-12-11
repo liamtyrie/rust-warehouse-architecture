@@ -57,9 +57,9 @@ spec:
             httpGet: { path: /healthz, port: health }
             periodSeconds: 10
             failureThreshold: 3
-          # Readiness includes the dependency checks. These services take no HTTP traffic, so
-          # this mainly gates rollouts: a new pod must reach MongoDB and Kafka (and find its
-          # topics) before an old one is stopped.
+          # Readiness includes the dependency checks: a new pod must reach MongoDB and Kafka (and
+          # find its topics) before an old one is stopped, and an unready pod gets no HTTP
+          # traffic from the dashboard.
           readinessProbe:
             httpGet: { path: /readyz, port: health }
             periodSeconds: 5
@@ -68,4 +68,14 @@ spec:
             {{- toYaml $.Values.securityContext | nindent 12 }}
           resources:
             {{- toYaml $.Values.resources | nindent 12 }}
+          # The site layout and product feed, where WAREHOUSE_CONFIG and CATALOG_CSV point
+          # (pick-service reads the layout when it starts, for its walking routes).
+          {{- with include "warehouse.volumeMounts" $ }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
+      {{- with include "warehouse.volumes" $ }}
+      volumes:
+        {{- . | nindent 8 }}
+      {{- end }}
 {{- end }}

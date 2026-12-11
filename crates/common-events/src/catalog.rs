@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 /// Storage temperature class. Shared by products (what they need) and zones (what they provide).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -56,9 +56,21 @@ impl Dimensions {
 /// which makes the copy correct even if events are redelivered or arrive out of order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProductDetailsChanged {
-    pub sku: u64,
+    pub sku: Sku,
     pub version: u64,
+    /// Full display name, e.g. "Apple iPhone 16 Pro 256GB Desert Titanium".
     pub name: String,
+    /// Make, model and variant, e.g. "Apple", "iPhone 16 Pro", "256GB Desert Titanium".
+    /// Absent in events from before they were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// The barcode on the box (EAN-13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ean: Option<String>,
     pub dimensions: Dimensions,
     pub weight_g: u32,
     pub temperature: Temperature,

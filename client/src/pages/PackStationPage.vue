@@ -39,7 +39,7 @@ import {
 // recommended cartons, then print a shipping label per package.
 
 const { names } = useProductNames()
-const nameOf = (item: { sku: number; name: string }) => item.name || names.value.get(item.sku) || `SKU ${item.sku}`
+const nameOf = (item: { sku: string; name: string }) => item.name || names.value.get(item.sku) || `SKU ${item.sku}`
 
 // ── Packer and order ────────────────────────────────────────────────────────────────────────
 

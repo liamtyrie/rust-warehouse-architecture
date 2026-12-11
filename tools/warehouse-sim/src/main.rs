@@ -56,7 +56,14 @@ async fn run() -> Result<(), common_runtime::BoxError> {
     if restock {
         let api = Api::new()?;
         let i = &config.inbound;
-        supply::restock(&api, &config.apis.stow, &popularity, i.reorder_days, i.target_days).await?;
+        supply::restock(
+            &api,
+            &config.apis.stow,
+            &popularity,
+            i.reorder_days,
+            i.target_days,
+        )
+        .await?;
         return Ok(());
     }
     let areas = match &config.delivery {
@@ -70,7 +77,6 @@ async fn run() -> Result<(), common_runtime::BoxError> {
         clock: Clock::new(config.clock.speed, start, stop.clone()),
         api: Api::new()?,
         stats: Stats::default(),
-        pipeline: supply::Pipeline::default(),
         config,
     });
 

@@ -210,7 +210,11 @@ async fn run() -> Result<(), BoxError> {
         vec![
             Component::new(
                 "http",
-                health.serve_with(api::routes(hub), port_from_env(HEALTH_PORT), shutdown.clone()),
+                health.serve_with(
+                    api::routes(hub),
+                    port_from_env(HEALTH_PORT),
+                    shutdown.clone(),
+                ),
             ),
             Component::new("trailer-departed consumer", consumer.start(&shutdown)),
             Component::new("route plan schedule", {

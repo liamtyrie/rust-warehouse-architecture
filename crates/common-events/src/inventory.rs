@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{topics, DomainEvent};
+use crate::{topics, DomainEvent, Sku};
 
 /// Why stock moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,7 +20,7 @@ pub enum MovementReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StockLevelChanged {
     pub movement_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub delta: i64,
     pub bin_on_hand: i64,
@@ -52,7 +52,7 @@ pub struct BinAllocation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllocatedLine {
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     /// Where the units will be picked from.
     pub bins: Vec<BinAllocation>,
@@ -84,7 +84,7 @@ impl DomainEvent for OrderAllocated {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shortage {
-    pub sku: u64,
+    pub sku: Sku,
     pub requested: u32,
     /// Units available to promise (on hand minus reserved) when the order was checked.
     pub available: i64,
@@ -120,7 +120,7 @@ pub struct ReplacementAllocated {
     /// The `short_id` of the short pick being replaced.
     pub replacement_id: String,
     pub order_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     pub bins: Vec<BinAllocation>,
     pub allocated_at: DateTime<Utc>,
@@ -144,7 +144,7 @@ impl DomainEvent for ReplacementAllocated {
 pub struct ReplacementBackordered {
     pub replacement_id: String,
     pub order_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub quantity: u32,
     /// Units that could be reserved when it was checked.
     pub available: i64,
@@ -169,7 +169,7 @@ impl DomainEvent for ReplacementBackordered {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StockAdjusted {
     pub count_id: String,
-    pub sku: u64,
+    pub sku: Sku,
     pub bin_id: String,
     pub books_before: i64,
     pub counted: i64,

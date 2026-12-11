@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use common_events::packing::{OrderPacked, Package};
-use common_events::shipping::{
-    ManifestPackage, OrderShipped, ShippedPackage, TrailerDeparted,
-};
+use common_events::shipping::{ManifestPackage, OrderShipped, ShippedPackage, TrailerDeparted};
 use common_events::EventEnvelope;
 use common_outbox::{Outbox, OutboxError, UnitOfWork};
 use futures_util::TryStreamExt;

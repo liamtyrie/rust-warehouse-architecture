@@ -388,6 +388,7 @@ dependencies = [
 name = "common-events"
 version = "0.1.0"
 dependencies = [
+ "bson",
  "chrono",
  "serde",
  "uuid",
@@ -3158,6 +3159,7 @@ name = "warehouse-sim"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "common-events",
  "common-runtime",
  "csv",
  "rand 0.10.4",

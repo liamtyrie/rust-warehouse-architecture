@@ -34,7 +34,10 @@ pub fn routes(hub: Hub) -> Router {
         .route("/api/routes/plan", post(plan))
         .route("/api/routes/{route_id}", get(one_route))
         .route("/api/routes/{route_id}/start", post(start))
-        .route("/api/routes/{route_id}/stops/{seq}/complete", post(complete))
+        .route(
+            "/api/routes/{route_id}/stops/{seq}/complete",
+            post(complete),
+        )
         .route("/api/tracking/{query}", get(tracking))
         .with_state(hub)
 }
@@ -364,8 +367,11 @@ async fn summary(State(hub): State<Hub>) -> ApiResult<Summary> {
         depot: hub.config.depot.name.clone(),
         plan_at: schedule.plan_at.clone(),
         first_drop: schedule.first_drop.clone(),
-        next_plan_at: common_runtime::site_time::next_at(chrono::Utc::now(), &[schedule.plan_time()])
-            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        next_plan_at: common_runtime::site_time::next_at(
+            chrono::Utc::now(),
+            &[schedule.plan_time()],
+        )
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
         last_plan,
         held: hub
             .parcels
@@ -625,10 +631,20 @@ struct PlanParams {
 /// Plan a day's routes (`?date=YYYY-MM-DD`). 200 with the routes (possibly none) and the
 /// parcels left off them.
 async fn plan(State(hub): State<Hub>, Query(params): Query<PlanParams>) -> Response {
-    let date = match params.date.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+    let date = match params
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
         Some(d) => match d.parse::<chrono::NaiveDate>() {
             Ok(d) => d,
-            Err(_) => return error(StatusCode::UNPROCESSABLE_ENTITY, format!("{d} isn't YYYY-MM-DD")),
+            Err(_) => {
+                return error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("{d} isn't YYYY-MM-DD"),
+                )
+            }
         },
         None => hub.default_plan_date(),
     };

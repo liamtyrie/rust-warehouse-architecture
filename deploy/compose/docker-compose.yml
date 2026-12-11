@@ -1,12 +1,15 @@
 # Pinned so container and volume names stay the same regardless of where this file lives.
 name: rust-warehouse-architecture
 
+# Every port is published on 127.0.0.1 only. Nothing here has a password, so none of it should
+# be reachable from the network the laptop is on. Containers still reach each other through
+# `host.docker.internal`.
 services:
   mongo_replica_1:
     image: mongo:7.0
     command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
     ports:
-      - 27017:27017
+      - "127.0.0.1:27017:27017"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -23,7 +26,7 @@ services:
     image: mongo:7.0
     command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27018"]
     ports:
-      - 27018:27018
+      - "127.0.0.1:27018:27018"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -34,7 +37,7 @@ services:
     image: mongo:7.0
     command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27019"]
     ports:
-      - 27019:27019
+      - "127.0.0.1:27019:27019"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -48,8 +51,8 @@ services:
     depends_on:
       - controller
     ports:
-      - "9092:9092"
-      - "9101:9101"
+      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:9101:9101"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
@@ -77,8 +80,8 @@ services:
     image: confluentinc/cp-kafka:7.4.0
     hostname: controller
     ports:
-      - "9093:9093"
-      - "9102:9102"
+      - "127.0.0.1:9093:9093"
+      - "127.0.0.1:9102:9102"
     environment:
       KAFKA_NODE_ID: 2
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
@@ -96,43 +99,20 @@ services:
       # See https://docs.confluent.io/kafka/operations-tools/kafka-tools.html#kafka-storage-sh
       CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
 
-  schema-registry:
-    container_name: schema-registry
-    image: confluentinc/cp-schema-registry:7.4.0
-    hostname: schema-registry
-    depends_on:
-      - broker
-      - controller
-    ports:
-      - "8081:8081"
-    environment:
-      SCHEMA_REGISTRY_HOST_NAME: schema-registry
-      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: "broker:29092"
-      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
-
   kafka-ui:
     container_name: kafka_ui
     image: provectuslabs/kafka-ui:latest
     ports:
-      - "9090:8080"
+      - "127.0.0.1:9090:8080"
     depends_on:
       - broker
-      - schema-registry
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: broker:29092
       KAFKA_CLUSTERS_0_METRICS_PORT: 9997
-      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8081
       DYNAMIC_CONFIG_ENABLED: "true" # not necessary, added for tests
 
-  zipkin-server:
-    container_name: zipkin-server
-    image: openzipkin/zipkin
-    ports:
-      - "9411:9411"
-
 volumes:
-  postgres_dev:
   mongo_repl1_data:
   mongo_repl2_data:
   mongo_repl3_data:

@@ -22,7 +22,10 @@ use clap::{Parser, Subcommand};
 use common_kafka::KafkaConfig;
 
 #[derive(Parser)]
-#[command(name = "warehouse-ops", about = "Operate the warehouse's Kafka topics, or reset it")]
+#[command(
+    name = "warehouse-ops",
+    about = "Operate the warehouse's Kafka topics, or reset it"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
